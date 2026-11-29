@@ -12,10 +12,15 @@ import yfinance as yf
 
 from backend.config import Settings
 from backend.models.market_data import (
+    DatasetDownloadRequest,
+    DatasetDownloadResponse,
+    DatasetStatusResponse,
     IntervalSpec,
     OHLCVBar,
     OHLCVResponse,
     TickerMetadata,
+    TickerSearchItem,
+    TickerSearchResponse,
 )
 from backend.services.cache import MarketDataCache
 
@@ -289,27 +294,26 @@ class MarketDataService:
         cache: MarketDataCache,
         ticker_factory: Callable[[str], Any] = yf.Ticker,
         now_fn: Callable[[], datetime] | None = None,
+        search_factory: Callable[..., Any] = yf.Search,
     ) -> None:
         self.settings = settings
         self.cache = cache
         self._ticker_factory = ticker_factory
         self._now_fn = now_fn or (lambda: datetime.now(timezone.utc))
+        self._search_factory = search_factory
 
     def list_intervals(self) -> list[IntervalSpec]:
         """Return all supported intervals and Yahoo Finance lookback constraints."""
         return list(INTERVAL_SPECS.values())
 
-    def fetch_ohlcv(
+    def _resolve_window(
         self,
         symbol: str,
-        interval: str = "1d",
-        start: str | None = None,
-        end: str | None = None,
-        adjusted: bool = True,
-        warmup_bars: int = 0,
-        refresh: bool = False,
-    ) -> OHLCVResponse:
-        """Fetch OHLCV bars over [start, end], optionally prepending warmup_bars."""
+        interval: str,
+        start: str | None,
+        end: str | None,
+        warmup_bars: int,
+    ) -> tuple[str, IntervalSpec, datetime, datetime, datetime, datetime, bool]:
         if warmup_bars < 0 or warmup_bars > 1000:
             raise MarketDataValidationError("warmup_bars must be between 0 and 1000.")
 
@@ -342,13 +346,46 @@ class MarketDataService:
             )
 
         self._validate_yahoo_window(spec, start_dt, end_dt, now_dt)
-
-        eval_start_ts = int(start_dt.timestamp())
-        eval_end_ts = int(end_dt.timestamp())
-
         fetch_start_dt = self._compute_warmup_start(
             spec, start_dt, end_dt, now_dt, warmup_bars
         )
+        return clean_symbol, spec, now_dt, start_dt, end_dt, fetch_start_dt, end_is_date
+
+    @staticmethod
+    def _format_bound(spec: IntervalSpec, dt: datetime) -> str:
+        if not spec.is_intraday:
+            return dt.strftime("%Y-%m-%d")
+        return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def fetch_ohlcv(
+        self,
+        symbol: str,
+        interval: str = "1d",
+        start: str | None = None,
+        end: str | None = None,
+        adjusted: bool = True,
+        warmup_bars: int = 0,
+        refresh: bool = False,
+    ) -> OHLCVResponse:
+        """Fetch OHLCV bars over [start, end], optionally prepending warmup_bars."""
+        (
+            clean_symbol,
+            spec,
+            now_dt,
+            start_dt,
+            end_dt,
+            fetch_start_dt,
+            end_is_date,
+        ) = self._resolve_window(
+            symbol=symbol,
+            interval=interval,
+            start=start,
+            end=end,
+            warmup_bars=warmup_bars,
+        )
+
+        eval_start_ts = int(start_dt.timestamp())
+        eval_end_ts = int(end_dt.timestamp())
         fetch_start_ts = int(fetch_start_dt.timestamp())
         now_ts = int(now_dt.timestamp())
 
@@ -419,18 +456,217 @@ class MarketDataService:
         return OHLCVResponse(
             symbol=clean_symbol,
             interval=spec.interval,
-            start=start_dt.strftime("%Y-%m-%d")
-            if not spec.is_intraday
-            else start_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            end=end_dt.strftime("%Y-%m-%d")
-            if not spec.is_intraday
-            else end_dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            start=self._format_bound(spec, start_dt),
+            end=self._format_bound(spec, end_dt),
             adjusted=adjusted,
             cache_hit=cache_hit,
             bar_count=len(selected_bars),
             warmup_bars=actual_warmup,
             warning=warning,
             bars=selected_bars,
+        )
+
+    def get_dataset_status(
+        self,
+        symbol: str,
+        interval: str = "1d",
+        start: str | None = None,
+        end: str | None = None,
+        adjusted: bool = True,
+        warmup_bars: int = 0,
+    ) -> DatasetStatusResponse:
+        """Inspect local SQLite cache state for a ticker/window without hitting network."""
+        clean_symbol, spec, now_dt, start_dt, end_dt, fetch_start_dt, _ = (
+            self._resolve_window(
+                symbol=symbol,
+                interval=interval,
+                start=start,
+                end=end,
+                warmup_bars=warmup_bars,
+            )
+        )
+        now_ts = int(now_dt.timestamp())
+        fetch_start_ts = int(fetch_start_dt.timestamp())
+        eval_end_ts = int(end_dt.timestamp())
+
+        fresh_bars = self.cache.get_bars(
+            symbol=clean_symbol,
+            interval=spec.interval,
+            adjusted=adjusted,
+            start_ts=fetch_start_ts,
+            end_ts=eval_end_ts,
+            live_ttl_seconds=self.settings.live_cache_ttl_seconds,
+            historical_ttl_seconds=self.settings.historical_cache_ttl_seconds,
+            now_ts=now_ts,
+        )
+        symbol_stats = self.cache.stats(clean_symbol)
+        matching_series = next(
+            (
+                s
+                for s in symbol_stats.series
+                if s.interval == spec.interval and s.adjusted == adjusted
+            ),
+            None,
+        )
+        cached_intervals = sorted({s.interval for s in symbol_stats.series})
+        cached_meta = self.cache.get_ticker_metadata(
+            clean_symbol,
+            ttl_seconds=self.settings.metadata_cache_ttl_seconds,
+            now_ts=now_ts,
+        )
+
+        return DatasetStatusResponse(
+            symbol=clean_symbol,
+            interval=spec.interval,
+            start=self._format_bound(spec, start_dt),
+            end=self._format_bound(spec, end_dt),
+            adjusted=adjusted,
+            warmup_bars=warmup_bars,
+            window_cached=fresh_bars is not None and len(fresh_bars) > 0,
+            has_local_bars=matching_series is not None and matching_series.bar_count > 0,
+            local_bar_count=matching_series.bar_count if matching_series else 0,
+            local_earliest_time=matching_series.earliest_time if matching_series else None,
+            local_latest_time=matching_series.latest_time if matching_series else None,
+            cached_intervals=cached_intervals,
+            metadata_cached=cached_meta is not None,
+            ticker=cached_meta,
+        )
+
+    def search_tickers(
+        self,
+        query: str,
+        limit: int = 15,
+    ) -> TickerSearchResponse:
+        """Search global Yahoo Finance tickers and annotate locally cached status."""
+        clean_query = query.strip()
+        if not clean_query or len(clean_query) > 64:
+            raise MarketDataValidationError(
+                "Search query must be between 1 and 64 characters."
+            )
+        bounded_limit = max(1, min(int(limit), 25))
+
+        all_stats = self.cache.stats()
+        local_by_symbol: dict[str, tuple[list[str], int]] = {}
+        for item in all_stats.series:
+            intervals, count = local_by_symbol.get(item.symbol, ([], 0))
+            if item.interval not in intervals:
+                intervals.append(item.interval)
+            local_by_symbol[item.symbol] = (intervals, count + item.bar_count)
+
+        try:
+            try:
+                search_res = self._search_factory(
+                    clean_query,
+                    max_results=bounded_limit,
+                    news_count=0,
+                    lists_count=0,
+                    include_cb=False,
+                    enable_fuzzy_query=True,
+                    recommended=0,
+                )
+            except TypeError:
+                search_res = self._search_factory(clean_query, max_results=bounded_limit)
+        except Exception as exc:
+            raise MarketDataUpstreamError(
+                f"Failed to search Yahoo Finance for '{clean_query}': {exc}"
+            ) from exc
+
+        quotes = getattr(search_res, "quotes", None) or []
+        results: list[TickerSearchItem] = []
+        seen_symbols: set[str] = set()
+
+        for quote in quotes:
+            if not isinstance(quote, dict):
+                continue
+            raw_sym = quote.get("symbol")
+            if not isinstance(raw_sym, str) or not raw_sym.strip():
+                continue
+            sym = raw_sym.strip().upper()
+            if sym in seen_symbols or not SYMBOL_PATTERN.match(sym):
+                continue
+            seen_symbols.add(sym)
+
+            local_intervals, local_bars = local_by_symbol.get(sym, ([], 0))
+            results.append(
+                TickerSearchItem(
+                    symbol=sym,
+                    name=_first_str(
+                        quote.get("shortname"),
+                        quote.get("longname"),
+                        quote.get("displayName"),
+                    ),
+                    exchange=_first_str(quote.get("exchDisp"), quote.get("exchange")),
+                    quote_type=_first_str(
+                        quote.get("quoteType"), quote.get("typeDisp")
+                    ),
+                    sector=_first_str(quote.get("sectorDisp"), quote.get("sector")),
+                    industry=_first_str(
+                        quote.get("industryDisp"), quote.get("industry")
+                    ),
+                    cached_locally=local_bars > 0,
+                    cached_intervals=sorted(local_intervals),
+                    cached_bars=local_bars,
+                )
+            )
+            if len(results) >= bounded_limit:
+                break
+
+        # Surface matching locally cached tickers even if omitted from upstream top results.
+        q_upper = clean_query.upper()
+        for sym, (local_intervals, local_bars) in local_by_symbol.items():
+            if len(results) >= bounded_limit:
+                break
+            if sym in seen_symbols or q_upper not in sym:
+                continue
+            seen_symbols.add(sym)
+            results.append(
+                TickerSearchItem(
+                    symbol=sym,
+                    name="Locally Cached Dataset",
+                    cached_locally=True,
+                    cached_intervals=sorted(local_intervals),
+                    cached_bars=local_bars,
+                )
+            )
+
+        return TickerSearchResponse(query=clean_query, results=results)
+
+    def download_dataset(
+        self,
+        req: DatasetDownloadRequest,
+    ) -> DatasetDownloadResponse:
+        """Download OHLCV bars (and optional metadata) from yfinance into local cache."""
+        ohlcv = self.fetch_ohlcv(
+            symbol=req.symbol,
+            interval=req.interval,
+            start=req.start,
+            end=req.end,
+            adjusted=req.adjusted,
+            warmup_bars=req.warmup_bars,
+            refresh=req.refresh,
+        )
+
+        ticker_meta: TickerMetadata | None = None
+        if req.include_metadata:
+            try:
+                ticker_meta = self.fetch_ticker_metadata(
+                    ohlcv.symbol, refresh=req.refresh
+                )
+            except (TickerNotFoundError, MarketDataUpstreamError):
+                ticker_meta = None
+
+        status = self.get_dataset_status(
+            symbol=ohlcv.symbol,
+            interval=ohlcv.interval,
+            start=ohlcv.start,
+            end=ohlcv.end,
+            adjusted=req.adjusted,
+            warmup_bars=req.warmup_bars,
+        )
+        return DatasetDownloadResponse(
+            ohlcv=ohlcv,
+            ticker=ticker_meta or status.ticker,
+            status=status,
         )
 
     def fetch_ticker_metadata(

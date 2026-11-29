@@ -90,3 +90,64 @@ class CacheClearResponse(BaseModel):
     deleted_bars: int
     deleted_windows: int
     symbol: str | None = None
+
+
+class TickerSearchItem(BaseModel):
+    """Single instrument match from global ticker search paired with local cache state."""
+
+    symbol: str
+    name: str | None = None
+    exchange: str | None = None
+    quote_type: str | None = None
+    sector: str | None = None
+    industry: str | None = None
+    cached_locally: bool = False
+    cached_intervals: list[str] = Field(default_factory=list)
+    cached_bars: int = 0
+
+
+class TickerSearchResponse(BaseModel):
+    """Ticker search results matching a symbol or instrument name query."""
+
+    query: str
+    results: list[TickerSearchItem]
+
+
+class DatasetStatusResponse(BaseModel):
+    """Local cache readiness status for a ticker and requested simulation window."""
+
+    symbol: str
+    interval: str
+    start: str
+    end: str
+    adjusted: bool
+    warmup_bars: int
+    window_cached: bool
+    has_local_bars: bool
+    local_bar_count: int = 0
+    local_earliest_time: str | None = None
+    local_latest_time: str | None = None
+    cached_intervals: list[str] = Field(default_factory=list)
+    metadata_cached: bool = False
+    ticker: TickerMetadata | None = None
+
+
+class DatasetDownloadRequest(BaseModel):
+    """Request payload for explicitly downloading a ticker dataset from yfinance."""
+
+    symbol: str
+    interval: str = "1d"
+    start: str | None = None
+    end: str | None = None
+    adjusted: bool = True
+    warmup_bars: int = Field(default=60, ge=0, le=1000)
+    refresh: bool = False
+    include_metadata: bool = True
+
+
+class DatasetDownloadResponse(BaseModel):
+    """Downloaded OHLCV bars paired with optional metadata and updated cache status."""
+
+    ohlcv: OHLCVResponse
+    ticker: TickerMetadata | None = None
+    status: DatasetStatusResponse

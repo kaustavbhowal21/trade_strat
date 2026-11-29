@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from backend.config import Settings
+from backend.models.market_data import DatasetDownloadRequest
 from backend.services.cache import MarketDataCache
 from backend.services.market_data import (
     MarketDataService,
@@ -118,7 +119,13 @@ def test_fetch_ohlcv_uses_cache_and_warmup_bars(tmp_path: Path) -> None:
     service = MarketDataService(
         settings=settings,
         cache=cache,
-        ticker_factory=lambda sym: _FakeTicker(df, call_counter=calls, symbol=sym),
+        ticker_factory=lambda sym: _FakeTicker(
+            df,
+            fast_info={"lastPrice": 270.0, "exchange": "NMS", "currency": "USD"},
+            info={"shortName": "Tesla, Inc."},
+            call_counter=calls,
+            symbol=sym,
+        ),
         now_fn=lambda: fixed_now,
     )
 
@@ -187,3 +194,96 @@ def test_interval_lookback_validation_and_ticker_not_found(tmp_path: Path) -> No
     # Unknown ticker metadata raises TickerNotFoundError.
     with pytest.raises(TickerNotFoundError):
         service.fetch_ticker_metadata("BADTICKER")
+
+
+class _FakeSearch:
+    def __init__(self, quotes: list[dict]) -> None:
+        self.quotes = quotes
+
+
+def test_search_tickers_and_dataset_download_lifecycle(tmp_path: Path) -> None:
+    settings = Settings(data_dir=tmp_path, cache_db_path=tmp_path / "search_dl.sqlite3")
+    cache = MarketDataCache(settings.cache_db_path)
+    dates = pd.date_range("2024-01-01", "2024-01-20", freq="D", tz="UTC")
+    df = pd.DataFrame(
+        {
+            "Open": [250.0 + i for i in range(len(dates))],
+            "High": [252.0 + i for i in range(len(dates))],
+            "Low": [249.0 + i for i in range(len(dates))],
+            "Close": [251.0 + i for i in range(len(dates))],
+            "Volume": [500_000 + i for i in range(len(dates))],
+        },
+        index=dates,
+    )
+    calls: list[str] = []
+    fixed_now = datetime(2024, 2, 1, 12, 0, 0, tzinfo=timezone.utc)
+
+    service = MarketDataService(
+        settings=settings,
+        cache=cache,
+        ticker_factory=lambda sym: _FakeTicker(
+            df,
+            fast_info={"lastPrice": 270.0, "exchange": "NMS", "currency": "USD"},
+            info={"shortName": "Tesla, Inc."},
+            call_counter=calls,
+            symbol=sym,
+        ),
+        now_fn=lambda: fixed_now,
+        search_factory=lambda q, **kw: _FakeSearch(
+            [
+                {
+                    "symbol": "TSLA",
+                    "shortname": "Tesla, Inc.",
+                    "exchDisp": "NASDAQ",
+                    "quoteType": "EQUITY",
+                    "sectorDisp": "Consumer Cyclical",
+                },
+                {
+                    "symbol": "TSLA.NE",
+                    "shortname": "Tesla CDR",
+                    "exchDisp": "NEO",
+                    "quoteType": "EQUITY",
+                },
+            ]
+        ),
+    )
+
+    # Local status check before download makes zero yfinance calls.
+    before = service.get_dataset_status(
+        symbol="TSLA",
+        interval="1d",
+        start="2024-01-10",
+        end="2024-01-20",
+        warmup_bars=5,
+    )
+    assert before.window_cached is False
+    assert before.has_local_bars is False
+    assert len(calls) == 0
+
+    # Global search annotates local cache state accurately before download.
+    search_before = service.search_tickers("tesla")
+    assert len(search_before.results) == 2
+    assert search_before.results[0].symbol == "TSLA"
+    assert search_before.results[0].cached_locally is False
+
+    # Explicit download persists dataset and metadata locally.
+    downloaded = service.download_dataset(
+        DatasetDownloadRequest(
+            symbol="tsla",
+            interval="1d",
+            start="2024-01-10",
+            end="2024-01-20",
+            warmup_bars=5,
+        )
+    )
+    assert downloaded.ohlcv.symbol == "TSLA"
+    assert downloaded.ohlcv.bar_count == 16
+    assert downloaded.status.window_cached is True
+    assert downloaded.status.has_local_bars is True
+    assert downloaded.status.cached_intervals == ["1d"]
+    assert downloaded.status.metadata_cached is True
+
+    # Global search now reflects TSLA as locally downloaded.
+    search_after = service.search_tickers("tesla")
+    assert search_after.results[0].cached_locally is True
+    assert search_after.results[0].cached_bars > 0

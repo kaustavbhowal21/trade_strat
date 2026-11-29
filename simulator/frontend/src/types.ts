@@ -361,3 +361,72 @@ export interface ParameterSweepResponse {
   total_combinations: number;
   results: SweepResultEntry[];
 }
+
+export interface TickerSearchItem {
+  symbol: string;
+  name: string | null;
+  exchange: string | null;
+  quote_type: string | null;
+  sector: string | null;
+  industry: string | null;
+  cached_locally: boolean;
+  cached_intervals: string[];
+  cached_bars: number;
+}
+
+export interface TickerSearchResponse {
+  query: string;
+  results: TickerSearchItem[];
+}
+
+export interface CachedSeriesSummary {
+  symbol: string;
+  interval: string;
+  adjusted: boolean;
+  bar_count: number;
+  earliest_time: string | null;
+  latest_time: string | null;
+}
+
+export interface CacheStatsResponse {
+  db_path: string;
+  cached_series_count: number;
+  total_bars: number;
+  series: CachedSeriesSummary[];
+}
+
+export interface DatasetStatusResponse {
+  symbol: string;
+  interval: string;
+  start: string;
+  end: string;
+  adjusted: boolean;
+  warmup_bars: number;
+  window_cached: boolean;
+  has_local_bars: boolean;
+  local_bar_count: number;
+  local_earliest_time: string | null;
+  local_latest_time: string | null;
+  cached_intervals: string[];
+  metadata_cached: boolean;
+  ticker: TickerMetadata | null;
+}
+
+export interface OHLCVResponse {
+  symbol: string;
+  interval: string;
+  start: string;
+  end: string;
+  adjusted: boolean;
+  cache_hit: boolean;
+  bar_count: number;
+  warmup_bars: number;
+  warning: string | null;
+  bars: OHLCVBar[];
+}
+
+export interface DatasetDownloadResponse {
+  ohlcv: OHLCVResponse;
+  ticker: TickerMetadata | null;
+  status: DatasetStatusResponse;
+}

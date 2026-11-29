@@ -7,9 +7,13 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from backend.models.market_data import (
     CacheClearResponse,
     CacheStatsResponse,
+    DatasetDownloadRequest,
+    DatasetDownloadResponse,
+    DatasetStatusResponse,
     IntervalSpec,
     OHLCVResponse,
     TickerMetadata,
+    TickerSearchResponse,
 )
 from backend.services.market_data import (
     MarketDataService,
@@ -57,6 +61,59 @@ def get_ohlcv(
             warmup_bars=warmup_bars,
             refresh=refresh,
         )
+    except MarketDataValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except MarketDataUpstreamError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.get("/search", response_model=TickerSearchResponse)
+def search_tickers(
+    q: str = Query(..., min_length=1, max_length=64, description="Ticker or company search query"),
+    limit: int = Query(default=15, ge=1, le=25, description="Max number of results"),
+    service: MarketDataService = Depends(get_market_data_service),
+) -> TickerSearchResponse:
+    """Search global Yahoo Finance instruments and annotate locally cached datasets."""
+    try:
+        return service.search_tickers(query=q, limit=limit)
+    except MarketDataValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except MarketDataUpstreamError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
+@router.get("/dataset-status", response_model=DatasetStatusResponse)
+def get_dataset_status(
+    symbol: str = Query(..., description="Ticker symbol"),
+    interval: str = Query(default="1d", description="Bar timeframe"),
+    start: str | None = Query(default=None, description="Start date/time"),
+    end: str | None = Query(default=None, description="End date/time"),
+    adjusted: bool = Query(default=True, description="Adjusted closes flag"),
+    warmup_bars: int = Query(default=0, ge=0, le=1000, description="Warm-up bars"),
+    service: MarketDataService = Depends(get_market_data_service),
+) -> DatasetStatusResponse:
+    """Inspect whether a ticker's dataset is downloaded locally without calling yfinance."""
+    try:
+        return service.get_dataset_status(
+            symbol=symbol,
+            interval=interval,
+            start=start,
+            end=end,
+            adjusted=adjusted,
+            warmup_bars=warmup_bars,
+        )
+    except MarketDataValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/download", response_model=DatasetDownloadResponse)
+def download_dataset(
+    payload: DatasetDownloadRequest,
+    service: MarketDataService = Depends(get_market_data_service),
+) -> DatasetDownloadResponse:
+    """Download a ticker's historical OHLCV dataset from yfinance and store locally."""
+    try:
+        return service.download_dataset(payload)
     except MarketDataValidationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except MarketDataUpstreamError as exc:

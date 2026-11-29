@@ -293,11 +293,14 @@ class MarketDataCache:
                 (metadata.symbol, metadata.model_dump_json(), now),
             )
 
-    def stats(self) -> CacheStatsResponse:
-        """Return summary statistics for all cached series."""
+    def stats(self, symbol: str | None = None) -> CacheStatsResponse:
+        """Return summary statistics for all cached series or one ticker symbol."""
+        clean_symbol = symbol.strip().upper() if symbol else None
+        where_clause = "WHERE symbol = ?" if clean_symbol else ""
+        params: tuple[str, ...] = (clean_symbol,) if clean_symbol else ()
         with self._connect() as conn:
             rows = conn.execute(
-                """
+                f"""
                 SELECT
                     symbol,
                     interval,
@@ -306,9 +309,11 @@ class MarketDataCache:
                     MIN(time_str) AS earliest_time,
                     MAX(time_str) AS latest_time
                 FROM ohlcv_bars
+                {where_clause}
                 GROUP BY symbol, interval, adjusted
                 ORDER BY symbol ASC, interval ASC, adjusted DESC
-                """
+                """,
+                params,
             ).fetchall()
 
         series = [

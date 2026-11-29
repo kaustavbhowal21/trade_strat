@@ -2,7 +2,10 @@ import type {
   BacktestCompareResponse,
   BacktestConfig,
   BacktestRunResponse,
+  CacheStatsResponse,
   CustomRuleDefinition,
+  DatasetDownloadResponse,
+  DatasetStatusResponse,
   IndicatorConfig,
   IndicatorSpec,
   IntervalSpec,
@@ -11,6 +14,7 @@ import type {
   StrategySpec,
   SweepMetricKey,
   TickerMetadata,
+  TickerSearchResponse,
 } from './types';
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -52,6 +56,69 @@ export function clearMarketCache(symbol?: string): Promise<{ deleted_bars: numbe
   const qs = symbol ? `?symbol=${encodeURIComponent(symbol.trim().toUpperCase())}` : '';
   return fetchJson<{ deleted_bars: number }>(`/api/data/cache${qs}`, {
     method: 'DELETE',
+  });
+}
+
+export function fetchCacheStats(): Promise<CacheStatsResponse> {
+  return fetchJson<CacheStatsResponse>('/api/data/cache');
+}
+
+export function searchTickers(query: string, limit = 15): Promise<TickerSearchResponse> {
+  const qs = new URLSearchParams({
+    q: query.trim(),
+    limit: String(limit),
+  });
+  return fetchJson<TickerSearchResponse>(`/api/data/search?${qs.toString()}`);
+}
+
+export interface DatasetStatusParams {
+  symbol: string;
+  interval: string;
+  start: string | null;
+  end: string | null;
+  adjusted?: boolean;
+  warmup_bars?: number;
+}
+
+export function fetchDatasetStatus(
+  params: DatasetStatusParams,
+): Promise<DatasetStatusResponse> {
+  const qs = new URLSearchParams({
+    symbol: params.symbol.trim().toUpperCase(),
+    interval: params.interval,
+    adjusted: String(params.adjusted ?? true),
+    warmup_bars: String(params.warmup_bars ?? 0),
+  });
+  if (params.start) qs.set('start', params.start);
+  if (params.end) qs.set('end', params.end);
+  return fetchJson<DatasetStatusResponse>(`/api/data/dataset-status?${qs.toString()}`);
+}
+
+export interface DatasetDownloadParams {
+  symbol: string;
+  interval: string;
+  start: string | null;
+  end: string | null;
+  adjusted?: boolean;
+  warmup_bars?: number;
+  refresh?: boolean;
+  include_metadata?: boolean;
+}
+
+export function downloadDataset(
+  payload: DatasetDownloadParams,
+): Promise<DatasetDownloadResponse> {
+  return fetchJson<DatasetDownloadResponse>('/api/data/download', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ...payload,
+      symbol: payload.symbol.trim().toUpperCase(),
+      adjusted: payload.adjusted ?? true,
+      warmup_bars: payload.warmup_bars ?? 60,
+      refresh: payload.refresh ?? false,
+      include_metadata: payload.include_metadata ?? true,
+    }),
   });
 }
 

@@ -901,3 +901,249 @@ th:not([aria-sort]) .sort-icon::before {
   cursor: pointer;
   padding: 0 0.2rem;
 }
+
+/* Ticker Input Group & Local Cache Status Pills */
+.ticker-input-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.3rem;
+  align-items: center;
+}
+
+.btn-ticker-browse {
+  padding: 0.35rem 0.55rem;
+  font-size: 0.76rem;
+}
+
+.btn-download-needed {
+  border-color: var(--warning);
+}
+
+.dataset-status-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+  padding: 0.5rem 0.65rem;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-surface);
+}
+
+.dataset-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.dataset-btn-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.4rem;
+}
+
+.cache-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 0.16rem 0.5rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.cache-pill.cached {
+  border-color: color-mix(in oklab, var(--positive) 45%, var(--border-color));
+  background: color-mix(in oklab, var(--positive) 14%, var(--bg-surface));
+  color: var(--positive);
+}
+
+.cache-pill.partial {
+  border-color: color-mix(in oklab, var(--accent) 45%, var(--border-color));
+  color: var(--accent);
+}
+
+.cache-pill.missing {
+  border-color: color-mix(in oklab, var(--warning) 55%, var(--border-color));
+  background: color-mix(in oklab, var(--warning) 14%, var(--bg-surface));
+  color: var(--warning);
+}
+
+.row-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.btn-compact {
+  block-size: auto;
+  min-block-size: 1.75rem;
+  padding: 0.22rem 0.55rem;
+  font-size: 0.75rem;
+}
+
+.muted-caption {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+/* Native Modal Dialog: Ticker & Local Dataset Explorer */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(2px);
+}
+
+dialog.ticker-dialog {
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  padding: 0;
+  inline-size: min(920px, 94vw);
+  max-block-size: 86dvh;
+  margin: auto;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+}
+
+dialog.ticker-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.ticker-dialog-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1rem 1.15rem;
+  min-block-size: 0;
+  max-block-size: 86dvh;
+}
+
+.ticker-dialog-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.ticker-dialog-title {
+  margin: 0;
+  font-size: 1.08rem;
+  font-weight: 700;
+}
+
+.ticker-dialog-subtitle {
+  margin: 0.2rem 0 0;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.ticker-search-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.5rem;
+}
+
+.ticker-search-bar input {
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 0.45rem 0.7rem;
+  font-size: 0.88rem;
+  block-size: 2.35rem;
+}
+
+.ticker-quick-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.ticker-quick-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.chip-btn {
+  border: 1px solid var(--border-color);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border-radius: 999px;
+  padding: 0.22rem 0.65rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.chip-btn:hover,
+.chip-btn.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.direct-symbol-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  padding: 0.55rem 0.75rem;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-canvas);
+  font-size: 0.84rem;
+}
+
+.ticker-dialog-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  min-block-size: 0;
+  padding-inline-end: 0.15rem;
+}
+
+.ticker-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.section-head h2 {
+  margin: 0;
+  font-size: 0.82rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.ticker-table .mono-cell {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.row-selected {
+  background: color-mix(in oklab, var(--accent) 8%, transparent);
+}

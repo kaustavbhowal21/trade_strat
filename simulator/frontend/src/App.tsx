@@ -3,6 +3,9 @@ import type { Time, UTCTimestamp } from 'lightweight-charts';
 import {
   buildReplayWebSocketUrl,
   clearMarketCache,
+  downloadDataset,
+  fetchCacheStats,
+  fetchDatasetStatus,
   fetchIndicatorCatalog,
   fetchIntervals,
   fetchStrategyCatalog,
@@ -15,11 +18,14 @@ import { EquityChart } from './components/EquityChart';
 import { MetricsPanel } from './components/MetricsPanel';
 import { RuleBuilder, defaultCustomRules } from './components/RuleBuilder';
 import { SweepPanel } from './components/SweepPanel';
+import { TickerExplorerDialog } from './components/TickerExplorerDialog';
 import { TradeTable } from './components/TradeTable';
 import { TradingChart } from './components/TradingChart';
 import type {
   BacktestConfig,
+  CacheStatsResponse,
   CustomRuleDefinition,
+  DatasetStatusResponse,
   EquityPoint,
   IndicatorConfig,
   IndicatorSeriesOutput,
@@ -34,6 +40,21 @@ import type {
   TickerMetadata,
   TradeRecord,
 } from './types';
+
+const SYMBOL_VALID_RE = /^[A-Z0-9.=^-]{1,20}$/;
+
+const STARTER_TICKERS: Array<{ symbol: string; label: string }> = [
+  { symbol: 'AAPL', label: 'Apple Inc.' },
+  { symbol: 'MSFT', label: 'Microsoft Corp.' },
+  { symbol: 'NVDA', label: 'NVIDIA Corp.' },
+  { symbol: 'TSLA', label: 'Tesla Inc.' },
+  { symbol: 'SPY', label: 'SPDR S&P 500 ETF' },
+  { symbol: 'QQQ', label: 'Invesco QQQ Trust' },
+  { symbol: 'BTC-USD', label: 'Bitcoin USD' },
+  { symbol: 'ETH-USD', label: 'Ethereum USD' },
+  { symbol: 'RELIANCE.NS', label: 'Reliance Industries (NSE)' },
+  { symbol: 'TCS.NS', label: 'Tata Consultancy Services (NSE)' },
+];
 
 type TabId = 'metrics' | 'equity' | 'trades' | 'compare' | 'sweep';
 type ThemeMode = 'system' | 'dark' | 'light';
@@ -115,6 +136,10 @@ export function App() {
   const [config, setConfig] = useState<BacktestConfig>(DEFAULT_CONFIG);
   const [refreshData, setRefreshData] = useState(false);
   const [tickerInfo, setTickerInfo] = useState<TickerMetadata | null>(null);
+  const [cacheStats, setCacheStats] = useState<CacheStatsResponse | null>(null);
+  const [datasetStatus, setDatasetStatus] = useState<DatasetStatusResponse | null>(null);
+  const [explorerOpen, setExplorerOpen] = useState(false);
+  const [busyDownloadSymbol, setBusyDownloadSymbol] = useState<string | null>(null);
 
   // Simulation / Chart output state
   const [mode, setMode] = useState<'idle' | 'backtest' | 'replay'>('idle');
@@ -223,12 +248,14 @@ export function App() {
       fetchIntervals(),
       fetchIndicatorCatalog(),
       fetchStrategyCatalog(),
+      fetchCacheStats().catch(() => null),
     ])
-      .then(([intv, inds, strats]) => {
+      .then(([intv, inds, strats, cache]) => {
         if (!active) return;
         setIntervals(intv);
         setIndicatorCatalog(inds);
         setStrategyCatalog(strats);
+        if (cache) setCacheStats(cache);
         const first = strats.find((s) => s.id === 'ma_crossover') || strats[0];
         if (first) {
           const defaults: Record<string, unknown> = {};
@@ -276,6 +303,78 @@ export function App() {
     [intervals, interval],
   );
 
+  const warmupHint = useMemo(() => {
+    let maxPeriod = 60;
+    for (const val of Object.values(strategyParams)) {
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        maxPeriod = Math.max(maxPeriod, Math.ceil(val));
+      }
+    }
+    for (const ind of extraIndicators) {
+      for (const val of Object.values(ind.params)) {
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          maxPeriod = Math.max(maxPeriod, Math.ceil(val));
+        }
+      }
+    }
+    return Math.min(250, maxPeriod);
+  }, [strategyParams, extraIndicators]);
+
+  const refreshDatasetMeta = useCallback(
+    async (targetSymbol?: string) => {
+      const sym = (targetSymbol ?? symbol).trim().toUpperCase();
+      try {
+        const stats = await fetchCacheStats();
+        setCacheStats(stats);
+      } catch {
+        // Ignore transient cache stats errors.
+      }
+      if (!SYMBOL_VALID_RE.test(sym)) {
+        setDatasetStatus(null);
+        return;
+      }
+      try {
+        const status = await fetchDatasetStatus({
+          symbol: sym,
+          interval,
+          start: startDate || null,
+          end: endDate || null,
+          adjusted: true,
+          warmup_bars: warmupHint,
+        });
+        setDatasetStatus(status);
+        if (status.ticker) {
+          setTickerInfo((prev) => (prev?.symbol === sym ? prev : status.ticker));
+        }
+      } catch {
+        setDatasetStatus(null);
+      }
+    },
+    [symbol, interval, startDate, endDate, warmupHint],
+  );
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void refreshDatasetMeta();
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [refreshDatasetMeta]);
+
+  const datalistTickers = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of cacheStats?.series ?? []) {
+      if (!map.has(s.symbol)) {
+        map.set(s.symbol, `Cached locally (${s.interval} • ${s.bar_count} bars)`);
+      }
+    }
+    for (const item of STARTER_TICKERS) {
+      if (!map.has(item.symbol)) {
+        map.set(item.symbol, item.label);
+      }
+    }
+    return Array.from(map.entries());
+  }, [cacheStats]);
+
   const handleStrategySelect = (nextId: string) => {
     setStrategyId(nextId);
     const spec = strategyCatalog.find((s) => s.id === nextId);
@@ -294,9 +393,14 @@ export function App() {
     setReplayPlaying(false);
   }, []);
 
-  const executeBacktestWithParams = async (overrideParams?: Record<string, unknown>) => {
-    if (formRef.current && !formRef.current.reportValidity()) return;
+  const executeBacktestWithParams = async (
+    overrideParams?: Record<string, unknown>,
+    overrideSymbol?: string,
+    skipValidityCheck = false,
+  ) => {
+    if (!skipValidityCheck && formRef.current && !formRef.current.reportValidity()) return;
 
+    const targetSym = (overrideSymbol ?? symbol).trim().toUpperCase();
     closeReplaySocket();
     setLoading(true);
     setErrorMsg(null);
@@ -305,7 +409,7 @@ export function App() {
     const effectiveParams = overrideParams ?? strategyParams;
     try {
       const res = await runBacktest({
-        symbol: symbol.trim().toUpperCase(),
+        symbol: targetSym,
         interval,
         start: startDate || null,
         end: endDate || null,
@@ -331,10 +435,78 @@ export function App() {
       setStatusNote(
         `Backtest complete: ${res.symbol} (${res.interval}) • ${res.result.evaluation_bars} evaluation bars (${res.result.warmup_bars} warm-up bars) • Engine: ${res.result.engine}`,
       );
+      void refreshDatasetMeta(res.symbol);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Backtest failed.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleDownloadDataset = async (
+    overrideSymbol?: string,
+    options?: { runAfter?: boolean; keepModalOpen?: boolean },
+  ): Promise<boolean> => {
+    const targetSym = (overrideSymbol ?? symbol).trim().toUpperCase();
+    if (!SYMBOL_VALID_RE.test(targetSym)) {
+      if (formRef.current) formRef.current.reportValidity();
+      setErrorMsg('Enter a valid ticker symbol before downloading (e.g. AAPL, TSLA, BTC-USD, RELIANCE.NS).');
+      return false;
+    }
+    if (overrideSymbol) {
+      setSymbol(targetSym);
+    }
+
+    closeReplaySocket();
+    setBusyDownloadSymbol(targetSym);
+    setErrorMsg(null);
+    setFocusRange(null);
+
+    try {
+      const res = await downloadDataset({
+        symbol: targetSym,
+        interval,
+        start: startDate || null,
+        end: endDate || null,
+        adjusted: true,
+        warmup_bars: Math.max(warmupHint, 120),
+        refresh: refreshData,
+        include_metadata: true,
+      });
+
+      setDatasetStatus(res.status);
+      if (res.ticker) setTickerInfo(res.ticker);
+      void refreshDatasetMeta(res.ohlcv.symbol);
+
+      if (res.ohlcv.warning && res.ohlcv.bar_count === 0) {
+        setErrorMsg(res.ohlcv.warning);
+        return false;
+      }
+
+      if (options?.runAfter) {
+        if (!options.keepModalOpen) setExplorerOpen(false);
+        await executeBacktestWithParams(undefined, res.ohlcv.symbol, true);
+        return true;
+      }
+
+      setMode('backtest');
+      setBars(res.ohlcv.bars);
+      setWarmupBars(res.ohlcv.warmup_bars);
+      setIndicators([]);
+      setTrades([]);
+      setOpenPosition(null);
+      setEquityCurve([]);
+      setMetrics(null);
+      setStatusNote(
+        `Downloaded ${res.ohlcv.bar_count} bars (${res.ohlcv.start} -> ${res.ohlcv.end}) for ${res.ohlcv.symbol} (${res.ohlcv.interval}) from yfinance. Ready to simulate ${activeStrategySpec?.name ?? strategyId}.`,
+      );
+      if (!options?.keepModalOpen) setExplorerOpen(false);
+      return true;
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Dataset download failed.');
+      return false;
+    } finally {
+      setBusyDownloadSymbol(null);
     }
   };
 
@@ -420,6 +592,7 @@ export function App() {
         setStatusNote(
           `Live Replay initialized for ${msg.symbol} (${msg.interval}): streaming ${msg.total_eval_bars} bars.`,
         );
+        void refreshDatasetMeta(msg.symbol);
         return;
       }
 
@@ -527,17 +700,20 @@ export function App() {
       setStatusNote(
         `Verified ${meta.symbol}: ${meta.name ?? 'Instrument'} (${meta.exchange ?? 'Market'}, ${meta.currency ?? ''})${meta.regular_market_price ? ` • Last $${meta.regular_market_price.toFixed(2)}` : ''}`,
       );
+      void refreshDatasetMeta(meta.symbol);
     } catch (err) {
       setTickerInfo(null);
       setErrorMsg(err instanceof Error ? err.message : 'Ticker lookup failed.');
     }
   };
 
-  const handleClearCache = async () => {
+  const handleClearCache = async (symOverride?: string) => {
+    const targetSym = (symOverride ?? symbol).trim().toUpperCase();
     setErrorMsg(null);
     try {
-      const res = await clearMarketCache(symbol);
-      setStatusNote(`Cleared ${res.deleted_bars} cached bars for ${symbol.trim().toUpperCase()}.`);
+      const res = await clearMarketCache(targetSym);
+      setStatusNote(`Cleared ${res.deleted_bars} cached bars for ${targetSym}.`);
+      await refreshDatasetMeta(targetSym);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Cache clear failed.');
     }
@@ -581,35 +757,41 @@ export function App() {
         </div>
 
         <form ref={formRef} className="market-form" onSubmit={handleRunBacktest}>
-          <div className="field" style={{ inlineSize: '96px' }}>
+          <div className="field" style={{ inlineSize: '158px' }}>
             <label htmlFor="symbol-input">Ticker</label>
-            <input
-              id="symbol-input"
-              name="symbol"
-              type="text"
-              list="popular-tickers"
-              required
-              pattern="[A-Za-z0-9.=^-]{1,20}"
-              autoCorrect="off"
-              spellCheck={false}
-              value={symbol}
-              data-error="symbol-error"
-              onChange={(e) => {
-                setSymbol(e.target.value.toUpperCase());
-                setTickerInfo(null);
-              }}
-              placeholder="AAPL"
-            />
+            <div className="ticker-input-group">
+              <input
+                id="symbol-input"
+                name="symbol"
+                type="text"
+                list="popular-tickers"
+                required
+                pattern="[A-Za-z0-9.=^-]{1,20}"
+                autoCorrect="off"
+                spellCheck={false}
+                value={symbol}
+                data-error="symbol-error"
+                onChange={(e) => {
+                  setSymbol(e.target.value.toUpperCase());
+                  setTickerInfo(null);
+                }}
+                placeholder="AAPL"
+              />
+              <button
+                type="button"
+                className="btn btn-ticker-browse"
+                title="Browse & search all Yahoo Finance tickers and local datasets"
+                onClick={() => setExplorerOpen(true)}
+              >
+                All…
+              </button>
+            </div>
             <datalist id="popular-tickers">
-              <option value="AAPL">Apple Inc.</option>
-              <option value="MSFT">Microsoft Corp.</option>
-              <option value="NVDA">NVIDIA Corp.</option>
-              <option value="SPY">SPDR S&amp;P 500 ETF</option>
-              <option value="QQQ">Invesco QQQ Trust</option>
-              <option value="BTC-USD">Bitcoin USD</option>
-              <option value="ETH-USD">Ethereum USD</option>
-              <option value="RELIANCE.NS">Reliance Industries (NSE)</option>
-              <option value="TCS.NS">Tata Consultancy Services (NSE)</option>
+              {datalistTickers.map(([sym, label]) => (
+                <option key={sym} value={sym}>
+                  {label}
+                </option>
+              ))}
             </datalist>
             <span id="symbol-error" className="error-msg">
               Error: Enter a valid ticker (e.g. AAPL, BTC-USD, RELIANCE.NS).
@@ -671,20 +853,26 @@ export function App() {
             <div className="header-actions">
               <button
                 type="button"
-                className="btn"
-                title="Verify ticker on Yahoo Finance"
-                onClick={handleVerifyTicker}
-                disabled={loading}
+                className={`btn ${
+                  datasetStatus && !datasetStatus.window_cached ? 'btn-download-needed' : ''
+                }`}
+                title="Download OHLCV dataset from yfinance into local cache"
+                onClick={() => void handleDownloadDataset()}
+                disabled={loading || busyDownloadSymbol !== null}
               >
-                Verify
+                {busyDownloadSymbol !== null ? 'Downloading…' : 'Download Data'}
               </button>
-              <button type="submit" className="btn btn-primary" disabled={loading}>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={loading || busyDownloadSymbol !== null}
+              >
                 {loading && mode !== 'replay' ? 'Running…' : 'Run Backtest'}
               </button>
               <button
                 type="button"
                 className="btn btn-secondary"
-                disabled={loading}
+                disabled={loading || busyDownloadSymbol !== null}
                 onClick={handleStartReplay}
               >
                 Live Replay
@@ -1040,6 +1228,70 @@ export function App() {
             />
             <label htmlFor="frac-shares-chk">Allow Fractional Shares</label>
           </div>
+        </section>
+
+        <section className="studio-card">
+          <h2>Market Dataset &amp; Cache</h2>
+          <div className="dataset-status-box">
+            <div className="dataset-status-row">
+              <strong>{symbol.trim().toUpperCase() || '—'}</strong>
+              <span
+                className={`cache-pill ${
+                  datasetStatus?.window_cached
+                    ? 'cached'
+                    : datasetStatus?.has_local_bars
+                      ? 'partial'
+                      : 'missing'
+                }`}
+              >
+                {datasetStatus?.window_cached
+                  ? `Downloaded (${datasetStatus.local_bar_count} bars)`
+                  : datasetStatus?.has_local_bars
+                    ? `Partial Cache (${datasetStatus.local_bar_count} bars)`
+                    : 'Not Downloaded Locally'}
+              </span>
+            </div>
+            {datasetStatus?.local_earliest_time && datasetStatus.local_latest_time && (
+              <div className="muted-caption">
+                Local {datasetStatus.interval}: {datasetStatus.local_earliest_time} →{' '}
+                {datasetStatus.local_latest_time}
+              </div>
+            )}
+          </div>
+
+          <div className="dataset-btn-grid">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setExplorerOpen(true)}
+            >
+              Browse All Tickers
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => void handleDownloadDataset()}
+              disabled={loading || busyDownloadSymbol !== null}
+            >
+              {busyDownloadSymbol ? 'Downloading…' : 'Download Dataset'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => void handleDownloadDataset(undefined, { runAfter: true })}
+              disabled={loading || busyDownloadSymbol !== null}
+            >
+              Download &amp; Run
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={handleVerifyTicker}
+              disabled={loading || busyDownloadSymbol !== null}
+            >
+              Verify Ticker
+            </button>
+          </div>
 
           <div className="checkbox-row">
             <input
@@ -1051,7 +1303,7 @@ export function App() {
             <label htmlFor="refresh-data-chk">Bypass Cache (Force Refresh)</label>
           </div>
 
-          <button type="button" className="btn" onClick={handleClearCache}>
+          <button type="button" className="btn" onClick={() => void handleClearCache()}>
             Clear Cached Data ({symbol.trim().toUpperCase()})
           </button>
         </section>
@@ -1066,6 +1318,43 @@ export function App() {
         ) : (
           <div className="status-banner">
             <span>{statusNote}</span>
+            {datasetStatus && (
+              <span
+                className={`cache-pill ${
+                  datasetStatus.window_cached
+                    ? 'cached'
+                    : datasetStatus.has_local_bars
+                      ? 'partial'
+                      : 'missing'
+                }`}
+              >
+                {datasetStatus.window_cached
+                  ? `Local Data Ready (${datasetStatus.local_bar_count} bars)`
+                  : datasetStatus.has_local_bars
+                    ? `Partial Local Data (${datasetStatus.local_bar_count} bars)`
+                    : 'Not Downloaded Locally'}
+              </span>
+            )}
+            {datasetStatus && !datasetStatus.window_cached && (
+              <div className="row-actions">
+                <button
+                  type="button"
+                  className="btn btn-compact"
+                  disabled={loading || busyDownloadSymbol !== null}
+                  onClick={() => void handleDownloadDataset()}
+                >
+                  Download from yfinance
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-compact"
+                  disabled={loading || busyDownloadSymbol !== null}
+                  onClick={() => void handleDownloadDataset(undefined, { runAfter: true })}
+                >
+                  Download &amp; Run
+                </button>
+              </div>
+            )}
             {tickerInfo && (
               <span className="phase-badge">
                 {tickerInfo.symbol} • {tickerInfo.name ?? 'Verified'}
@@ -1349,6 +1638,25 @@ export function App() {
           </div>
         </section>
       </main>
+
+      <TickerExplorerDialog
+        open={explorerOpen}
+        currentSymbol={symbol.trim().toUpperCase()}
+        currentInterval={interval}
+        startDate={startDate}
+        endDate={endDate}
+        strategyName={activeStrategySpec?.name ?? strategyId}
+        cacheStats={cacheStats}
+        busySymbol={busyDownloadSymbol}
+        downloadError={errorMsg}
+        onClose={() => setExplorerOpen(false)}
+        onSelectSymbol={(sym) => {
+          setSymbol(sym);
+          setTickerInfo(null);
+        }}
+        onDownloadSymbol={handleDownloadDataset}
+        onDeleteCachedSymbol={handleClearCache}
+      />
     </div>
   );
 }
