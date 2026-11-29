@@ -5,6 +5,7 @@ import {
   HistogramSeries,
   LineSeries,
   LineStyle,
+  LineType,
   createChart,
   createSeriesMarkers,
   type CandlestickData,
@@ -32,7 +33,61 @@ const PALETTE = [
   '#EC407A',
   '#F59E0B',
   '#14B8A6',
+  '#22C55E',
+  '#EF4444',
+  '#A855F7',
+  '#38BDF8',
+  '#EAB308',
 ];
+
+const ZERO_BASELINE_INDICATORS = new Set([
+  'macd',
+  'ppo',
+  'vwmacd',
+  'awesome',
+  'cmf',
+  'roc',
+  'momentum',
+  'cmo',
+  'trix',
+  'tsi',
+  'chaikin_osc',
+  'bop',
+  'elder_force',
+  'coppock',
+  'dpo',
+  'fisher',
+]);
+
+function isHistogramOutput(indId: string, outName: string): boolean {
+  if ((indId === 'macd' || indId === 'ppo' || indId === 'vwmacd') && outName === 'histogram') {
+    return true;
+  }
+  return (indId === 'awesome' || indId === 'bop' || indId === 'coppock') && outName === 'value';
+}
+
+function getReferenceLevels(indId: string): number[] {
+  switch (indId) {
+    case 'rsi':
+    case 'stoch_rsi':
+      return [70, 30];
+    case 'stochastic':
+    case 'mfi':
+      return [80, 20];
+    case 'williams_r':
+      return [-20, -80];
+    case 'cci':
+      return [100, -100];
+    case 'adx':
+      return [25];
+    case 'choppiness':
+      return [61.8, 38.2];
+    case 'bb_pct_b':
+      return [1, 0];
+    default:
+      return ZERO_BASELINE_INDICATORS.has(indId) ? [0] : [];
+  }
+}
 
 function toChartTime(bar: OHLCVBar): Time {
   return bar.time.includes('T') ? (bar.timestamp as UTCTimestamp) : bar.time;
@@ -188,39 +243,84 @@ export function TradingChart({
 
     for (const ind of indicators) {
       const targetPane = ind.pane === 'overlay' ? 0 : nextSubPane++;
+      let addedRefLines = false;
+
       for (const outName of Object.keys(ind.series)) {
-        // Supertrend direction (1/-1) shouldn't scale onto the price axis.
-        if (ind.id === 'supertrend' && outName === 'direction') {
+        // Internal binary direction flags (1/-1) shouldn't distort the price axis.
+        if ((ind.id === 'supertrend' || ind.id === 'sar') && outName === 'direction') {
           continue;
         }
         const seriesKey = `${ind.key}.${outName}`;
         const color = PALETTE[colorIdx % PALETTE.length];
         colorIdx += 1;
 
-        if (ind.id === 'macd' && outName === 'histogram') {
-          const hist = chart.addSeries(
+        let createdSeries: ISeriesApi<'Line'> | ISeriesApi<'Histogram'>;
+        if (isHistogramOutput(ind.id, outName)) {
+          createdSeries = chart.addSeries(
             HistogramSeries,
             { title: seriesKey },
             targetPane,
           );
-          indMap.set(seriesKey, hist);
-        } else {
-          const isDashed =
-            outName === 'upper' || outName === 'lower' || outName === 'signal' || outName === 'd';
-          const line = chart.addSeries(
+        } else if (ind.id === 'sar' && outName === 'value') {
+          createdSeries = chart.addSeries(
             LineSeries,
             {
-              color,
-              lineWidth: outName === 'middle' ? 1 : 2,
-              lineStyle: isDashed ? LineStyle.Dashed : LineStyle.Solid,
+              color: isDark ? '#F59E0B' : '#D97706',
+              lineVisible: false,
+              pointMarkersVisible: true,
+              pointMarkersRadius: 3,
               title: seriesKey,
               lastValueVisible: true,
               priceLineVisible: false,
             },
             targetPane,
           );
-          indMap.set(seriesKey, line);
+        } else {
+          const isDashed =
+            outName === 'upper' ||
+            outName === 'lower' ||
+            outName === 'signal' ||
+            outName === 'd' ||
+            outName === 'senkou_a' ||
+            outName === 'senkou_b' ||
+            outName === 'minus_di' ||
+            outName === 'down' ||
+            outName === 'vi_minus' ||
+            outName === 'r1' ||
+            outName === 'r2' ||
+            outName === 's1' ||
+            outName === 's2';
+          createdSeries = chart.addSeries(
+            LineSeries,
+            {
+              color,
+              lineWidth: outName === 'middle' ? 1 : 2,
+              lineStyle: isDashed ? LineStyle.Dashed : LineStyle.Solid,
+              lineType: ind.id === 'pivot_points' ? LineType.WithSteps : LineType.Simple,
+              title: seriesKey,
+              lastValueVisible: true,
+              priceLineVisible: false,
+            },
+            targetPane,
+          );
         }
+
+        if (!addedRefLines && ind.pane === 'subpane') {
+          addedRefLines = true;
+          const refColor = isDark ? 'rgba(155, 166, 181, 0.35)' : 'rgba(75, 85, 99, 0.35)';
+          for (const level of getReferenceLevels(ind.id)) {
+            createdSeries.createPriceLine({
+              price: level,
+              color: refColor,
+              lineWidth: 1,
+              lineStyle: LineStyle.Dotted,
+              axisLabelVisible: true,
+              title: '',
+            });
+          }
+        }
+
+        indMap.set(seriesKey, createdSeries);
       }
     }
 
@@ -292,7 +392,7 @@ export function TradingChart({
         const api = indSeriesRefs.current.get(seriesKey);
         if (!api) continue;
 
-        if (ind.id === 'macd' && outName === 'histogram') {
+        if (isHistogramOutput(ind.id, outName)) {
           const histPoints: HistogramData<Time>[] = [];
           for (let i = 0; i < bars.length; i++) {
             const v = values[i];

@@ -26,23 +26,42 @@ def _make_bars(closes: list[float]) -> list[OHLCVBar]:
     bars: list[OHLCVBar] = []
     for i, c in enumerate(closes):
         dt = base + timedelta(days=i)
+        prev_c = closes[i - 1] if i > 0 else c
+        # Mix gaps, bullish/bearish closes, inside bars (mod 11 == 3), and outside bars (mod 11 == 7).
+        if i > 0 and i % 11 == 3:
+            o = c - 0.1
+            hi = prev_c + 0.4
+            lo = prev_c - 0.4
+        elif i > 0 and i % 11 == 7:
+            o = c - 0.8 if i % 2 == 0 else c + 0.8
+            hi = max(o, c) + 3.0
+            lo = min(o, c) - 3.0
+        else:
+            o = prev_c + (0.6 if c > prev_c else -0.6)
+            hi = max(o, c) + 1.4
+            lo = min(o, c) - 0.8 if c > prev_c else min(o, c) - 1.4
         bars.append(
             OHLCVBar(
                 timestamp=int(dt.timestamp()),
                 time=dt.strftime("%Y-%m-%d"),
-                open=c - 0.3,
-                high=c + 1.2,
-                low=c - 1.2,
+                open=o,
+                high=max(hi, o, c),
+                low=min(lo, o, c),
                 close=c,
-                volume=50_000,
+                volume=50_000 + (i % 7) * 8_000 + (80_000 if 95 <= i <= 115 else 0),
             )
         )
     return bars
 
 
 def test_all_builtin_presets_generate_aligned_signals() -> None:
-    # Multi-regime series with sharp rallies & selloffs so trend, RSI, and 2-std Bollinger all trigger.
-    closes = [100.0 + math.sin(i * 0.45) * 18.0 + (12.0 if 35 <= i <= 42 else (-14.0 if 60 <= i <= 68 else 0.0)) for i in range(100)]
+    # Multi-regime series with rallies & selloffs so all 28 TradingView strategies trigger.
+    closes = [
+        100.0
+        + math.sin(i * 0.28) * 18.0
+        + (i - 95) * 2.5 if 95 <= i <= 115 else (100.0 + math.sin(i * 0.28) * 18.0)
+        for i in range(150)
+    ]
     bars = _make_bars(closes)
     df = bars_to_dataframe(bars)
 

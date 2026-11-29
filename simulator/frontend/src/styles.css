@@ -1147,3 +1147,54 @@ dialog.ticker-dialog[open] {
 .row-selected {
   background: color-mix(in oklab, var(--accent) 8%, transparent);
 }
+
+/* TradingView Indicator Browser Modal */
+.studio-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.45rem;
+}
+
+.indicator-browser-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  gap: 0.65rem;
+}
+
+.indicator-browser-card {
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-canvas);
+  padding: 0.7rem 0.8rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.indicator-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.indicator-badges {
+  display: flex;
+  gap: 0.25rem;
+  flex-shrink: 0;
+}
+
+.indicator-param-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(95px, 1fr));
+  gap: 0.4rem;
+}
+
+.indicator-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-block-start: auto;
+}

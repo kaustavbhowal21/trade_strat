@@ -3,6 +3,7 @@ import type { Time, UTCTimestamp } from 'lightweight-charts';
 import {
   buildReplayWebSocketUrl,
   clearMarketCache,
+  computeIndicatorsForChart,
   downloadDataset,
   fetchCacheStats,
   fetchDatasetStatus,
@@ -15,6 +16,7 @@ import {
 import { downloadReportJson, downloadTradesCsv } from './utils/export';
 import { ComparePanel } from './components/ComparePanel';
 import { EquityChart } from './components/EquityChart';
+import { IndicatorBrowserDialog } from './components/IndicatorBrowserDialog';
 import { MetricsPanel } from './components/MetricsPanel';
 import { RuleBuilder, defaultCustomRules } from './components/RuleBuilder';
 import { SweepPanel } from './components/SweepPanel';
@@ -139,7 +141,9 @@ export function App() {
   const [cacheStats, setCacheStats] = useState<CacheStatsResponse | null>(null);
   const [datasetStatus, setDatasetStatus] = useState<DatasetStatusResponse | null>(null);
   const [explorerOpen, setExplorerOpen] = useState(false);
+  const [indicatorBrowserOpen, setIndicatorBrowserOpen] = useState(false);
   const [busyDownloadSymbol, setBusyDownloadSymbol] = useState<string | null>(null);
+  const strategyIndConfigsRef = useRef<IndicatorConfig[]>([]);
 
   // Simulation / Chart output state
   const [mode, setMode] = useState<'idle' | 'backtest' | 'replay'>('idle');
@@ -424,6 +428,17 @@ export function App() {
         config: { ...config, interval },
       });
 
+      const extraKeys = new Set(
+        extraIndicators.map((e) => (e.alias && e.alias.trim() ? e.alias.trim() : e.id)),
+      );
+      strategyIndConfigsRef.current = res.indicators
+        .filter((i) => !extraKeys.has(i.key))
+        .map((i) => ({
+          id: i.id,
+          params: i.params as Record<string, number | string>,
+          alias: i.key,
+        }));
+
       setMode('backtest');
       setBars(res.bars);
       setWarmupBars(res.result.warmup_bars);
@@ -489,6 +504,7 @@ export function App() {
         return true;
       }
 
+      strategyIndConfigsRef.current = [];
       setMode('backtest');
       setBars(res.ohlcv.bars);
       setWarmupBars(res.ohlcv.warmup_bars);
@@ -719,6 +735,82 @@ export function App() {
     }
   };
 
+  const groupedStrategies = useMemo(() => {
+    const order: Array<[StrategySpec['category'], string]> = [
+      ['trend', 'Trend Strategies'],
+      ['momentum', 'Momentum Strategies'],
+      ['mean_reversion', 'Mean Reversion Strategies'],
+      ['volatility', 'Volatility & Breakout'],
+      ['custom', 'Custom Builder & Plugins'],
+    ];
+    return order
+      .map(([cat, label]) => ({
+        category: cat,
+        label,
+        items: strategyCatalog.filter((s) => s.category === cat),
+      }))
+      .filter((g) => g.items.length > 0);
+  }, [strategyCatalog]);
+
+  const groupedIndicators = useMemo(() => {
+    const order: Array<[IndicatorSpec['category'], string]> = [
+      ['trend', 'Trend'],
+      ['momentum', 'Momentum & Oscillators'],
+      ['volatility', 'Volatility & Channels'],
+      ['volume', 'Volume & Money Flow'],
+    ];
+    return order
+      .map(([cat, label]) => ({
+        category: cat,
+        label,
+        items: indicatorCatalog.filter((ind) => ind.category === cat),
+      }))
+      .filter((g) => g.items.length > 0);
+  }, [indicatorCatalog]);
+
+  const syncChartIndicators = useCallback(
+    async (nextExtra: IndicatorConfig[], fetchIfEmpty = true) => {
+      if (mode === 'replay') return;
+      const targetSym = symbol.trim().toUpperCase();
+      if (!SYMBOL_VALID_RE.test(targetSym)) return;
+      if (!fetchIfEmpty && bars.length === 0) return;
+
+      const merged = [...strategyIndConfigsRef.current, ...nextExtra];
+      setErrorMsg(null);
+      try {
+        const res = await computeIndicatorsForChart({
+          symbol: targetSym,
+          interval,
+          start: startDate || null,
+          end: endDate || null,
+          adjusted: true,
+          warmup_bars: Math.max(warmupHint, 120),
+          refresh: false,
+          indicators: merged,
+        });
+        setBars(res.bars);
+        setWarmupBars(res.warmup_bars);
+        setIndicators(res.indicators);
+        void refreshDatasetMeta(res.symbol);
+        if (!metrics) {
+          setMode('backtest');
+          setStatusNote(
+            `Plotting ${res.indicators.length} chart indicator(s) on ${res.symbol} (${res.interval}). Run Backtest or Live Replay to evaluate strategies.`,
+          );
+        }
+      } catch (err) {
+        setErrorMsg(err instanceof Error ? err.message : 'Failed to compute chart indicators.');
+      }
+    },
+    [mode, symbol, interval, startDate, endDate, warmupHint, bars.length, metrics, refreshDatasetMeta],
+  );
+
+  const handleAddIndicatorConfig = (nextCfg: IndicatorConfig) => {
+    const nextList = [...extraIndicators, nextCfg];
+    setExtraIndicators(nextList);
+    void syncChartIndicators(nextList, true);
+  };
+
   const handleAddExtraIndicator = () => {
     const spec = indicatorCatalog.find((s) => s.id === newExtraIndId);
     if (!spec) return;
@@ -727,7 +819,13 @@ export function App() {
       defaults[p.name] = p.default;
     });
     const alias = `${spec.id}_extra_${extraIndicators.length + 1}`;
-    setExtraIndicators((prev) => [...prev, { id: spec.id, params: defaults, alias }]);
+    handleAddIndicatorConfig({ id: spec.id, params: defaults, alias });
+  };
+
+  const handleRemoveExtraIndicator = (idx: number) => {
+    const nextList = extraIndicators.filter((_, i) => i !== idx);
+    setExtraIndicators(nextList);
+    void syncChartIndicators(nextList, false);
   };
 
   const handleTabKeyDown = (e: React.KeyboardEvent, idx: number) => {
@@ -896,16 +994,22 @@ export function App() {
         <section className="studio-card">
           <h2>Strategy</h2>
           <div className="field">
-            <label htmlFor="strategy-select">Strategy Preset / Builder</label>
+            <label htmlFor="strategy-select">
+              Strategy Preset / Builder ({strategyCatalog.length})
+            </label>
             <select
               id="strategy-select"
               value={strategyId}
               onChange={(e) => handleStrategySelect(e.target.value)}
             >
-              {strategyCatalog.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
+              {groupedStrategies.map((group) => (
+                <optgroup key={group.category} label={group.label}>
+                  {group.items.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </optgroup>
               ))}
             </select>
           </div>
@@ -989,7 +1093,27 @@ export function App() {
         </section>
 
         <section className="studio-card">
-          <h2>Chart Indicators</h2>
+          <div className="studio-card-head">
+            <h2>Chart Indicators ({indicatorCatalog.length})</h2>
+            <div className="row-actions">
+              <button
+                type="button"
+                className="btn btn-compact"
+                onClick={() => void syncChartIndicators(extraIndicators, true)}
+                disabled={loading}
+                title="Plot selected indicators directly onto the price chart"
+              >
+                Plot
+              </button>
+              <button
+                type="button"
+                className="btn btn-compact btn-secondary"
+                onClick={() => setIndicatorBrowserOpen(true)}
+              >
+                Browse All
+              </button>
+            </div>
+          </div>
           <div className="indicator-picker-row">
             <div className="field">
               <label htmlFor="extra-indicator-select">Overlay / Oscillator</label>
@@ -998,10 +1122,14 @@ export function App() {
                 value={newExtraIndId}
                 onChange={(e) => setNewExtraIndId(e.target.value)}
               >
-                {indicatorCatalog.map((ind) => (
-                  <option key={ind.id} value={ind.id}>
-                    {ind.name} ({ind.pane})
-                  </option>
+                {groupedIndicators.map((group) => (
+                  <optgroup key={group.category} label={group.label}>
+                    {group.items.map((ind) => (
+                      <option key={ind.id} value={ind.id}>
+                        {ind.name} ({ind.pane})
+                      </option>
+                    ))}
+                  </optgroup>
                 ))}
               </select>
             </div>
@@ -1011,17 +1139,17 @@ export function App() {
           </div>
           <div className="indicator-pill-list">
             {extraIndicators.map((ind, idx) => (
-              <span key={`${ind.id}-${idx}`} className="indicator-chip">
+              <span key={`${ind.alias ?? ind.id}-${idx}`} className="indicator-chip">
                 <span>
-                  {ind.id.toUpperCase()}(
-                  {Object.values(ind.params).join(',')})
+                  {ind.id.toUpperCase()}
+                  {Object.keys(ind.params).length > 0
+                    ? `(${Object.values(ind.params).join(',')})`
+                    : ''}
                 </span>
                 <button
                   type="button"
                   aria-label={`Remove ${ind.id}`}
-                  onClick={() =>
-                    setExtraIndicators((prev) => prev.filter((_, i) => i !== idx))
-                  }
+                  onClick={() => handleRemoveExtraIndicator(idx)}
                 >
                   ×
                 </button>
@@ -1656,6 +1784,15 @@ export function App() {
         }}
         onDownloadSymbol={handleDownloadDataset}
         onDeleteCachedSymbol={handleClearCache}
+      />
+
+      <IndicatorBrowserDialog
+        open={indicatorBrowserOpen}
+        indicatorCatalog={indicatorCatalog}
+        activeIndicators={extraIndicators}
+        onClose={() => setIndicatorBrowserOpen(false)}
+        onAddIndicator={handleAddIndicatorConfig}
+        onRemoveIndicator={handleRemoveExtraIndicator}
       />
     </div>
   );

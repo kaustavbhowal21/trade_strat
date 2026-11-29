@@ -139,3 +139,24 @@ def test_indicator_validation_errors() -> None:
             bars,
             [IndicatorConfig(id="sma", params={"period": 5}), IndicatorConfig(id="sma", params={"period": 5})],
         )
+
+
+def test_all_tradingview_indicators_are_strictly_causal() -> None:
+    closes = [100.0 + math.sin(i * 0.25) * 12.0 + i * 0.2 for i in range(120)]
+    bars = _make_daily_bars(closes)
+    configs = [IndicatorConfig(id=ind_id) for ind_id in INDICATOR_CATALOG]
+
+    full_outputs = compute_indicators(bars, configs)
+    prefix_len = 80
+    prefix_outputs = compute_indicators(bars[:prefix_len], configs)
+
+    for full_ind, pref_ind in zip(full_outputs, prefix_outputs):
+        for name, full_vals in full_ind.series.items():
+            pref_vals = pref_ind.series[name]
+            for i in range(prefix_len):
+                if full_vals[i] is None:
+                    assert pref_vals[i] is None, f"{full_ind.id}.{name}[{i}] leaked future"
+                else:
+                    assert pref_vals[i] == pytest.approx(
+                        full_vals[i], rel=1e-10, abs=1e-10
+                    ), f"{full_ind.id}.{name}[{i}] failed strict causality"

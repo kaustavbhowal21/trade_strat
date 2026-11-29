@@ -146,6 +146,43 @@ export function runBacktest(payload: RunBacktestParams): Promise<BacktestRunResp
   });
 }
 
+export interface ComputeIndicatorsParams {
+  symbol: string;
+  interval: string;
+  start: string | null;
+  end: string | null;
+  adjusted?: boolean;
+  warmup_bars?: number;
+  refresh?: boolean;
+  indicators: IndicatorConfig[];
+}
+
+export interface ComputeIndicatorsResponse {
+  symbol: string;
+  interval: string;
+  start: string;
+  end: string;
+  warmup_bars: number;
+  bars: import('./types').OHLCVBar[];
+  indicators: import('./types').IndicatorSeriesOutput[];
+}
+
+export function computeIndicatorsForChart(
+  payload: ComputeIndicatorsParams,
+): Promise<ComputeIndicatorsResponse> {
+  return fetchJson<ComputeIndicatorsResponse>('/api/indicators/compute', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ...payload,
+      symbol: payload.symbol.trim().toUpperCase(),
+      adjusted: payload.adjusted ?? true,
+      warmup_bars: payload.warmup_bars ?? 120,
+      refresh: payload.refresh ?? false,
+    }),
+  });
+}
+
 export function buildReplayWebSocketUrl(): string {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${protocol}//${window.location.host}/ws/simulate`;
