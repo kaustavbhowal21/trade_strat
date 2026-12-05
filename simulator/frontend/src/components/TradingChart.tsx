@@ -20,6 +20,7 @@ import {
 } from 'lightweight-charts';
 import type {
   IndicatorSeriesOutput,
+  ManualExecutionRecord,
   OHLCVBar,
   OpenPositionSummary,
   TradeRecord,
@@ -101,11 +102,33 @@ function buildMarkers(
   trades: TradeRecord[],
   openPosition: OpenPositionSummary | null,
   isDark: boolean,
+  executions?: ManualExecutionRecord[],
 ): SeriesMarker<Time>[] {
   const buyColor = isDark ? '#3dd68c' : '#116634';
   const sellColor = isDark ? '#ff6b6b' : '#b91c1c';
   const tpColor = isDark ? '#4ea1ff' : '#0f52ba';
   const markers: SeriesMarker<Time>[] = [];
+
+  if (executions && executions.length > 0) {
+    for (const ex of executions) {
+      const isBuy = ex.side === 'BUY';
+      const pnlSuffix =
+        ex.realized_pnl !== 0
+          ? ` (${ex.realized_pnl >= 0 ? '+' : '-'}$${Math.abs(ex.realized_pnl).toFixed(0)})`
+          : '';
+      markers.push({
+        time: toMarkerTime(ex.timestamp, ex.time),
+        position: isBuy ? 'belowBar' : 'aboveBar',
+        color: isBuy ? buyColor : sellColor,
+        shape: isBuy ? 'arrowUp' : 'arrowDown',
+        text: `${ex.side} ${Number(ex.quantity.toFixed(2))} @${ex.fill_price.toFixed(2)}${pnlSuffix}`,
+      });
+    }
+    const toSec = (tm: Time): number =>
+      typeof tm === 'number' ? tm : Date.parse(String(tm)) / 1000;
+    markers.sort((a, b) => toSec(a.time) - toSec(b.time));
+    return markers;
+  }
 
   for (const t of trades) {
     markers.push({
@@ -157,6 +180,7 @@ export interface TradingChartProps {
   bars: OHLCVBar[];
   indicators: IndicatorSeriesOutput[];
   trades: TradeRecord[];
+  executions?: ManualExecutionRecord[];
   openPosition: OpenPositionSummary | null;
   warmupBars: number;
   isDark: boolean;
@@ -167,6 +191,7 @@ export function TradingChart({
   bars,
   indicators,
   trades,
+  executions,
   openPosition,
   warmupBars,
   isDark,
@@ -425,8 +450,8 @@ export function TradingChart({
       }
     }
 
-    markersPlugin.setMarkers(buildMarkers(trades, openPosition, isDark));
-  }, [bars, indicators, trades, openPosition, warmupBars, isDark]);
+    markersPlugin.setMarkers(buildMarkers(trades, openPosition, isDark, executions));
+  }, [bars, indicators, trades, executions, openPosition, warmupBars, isDark]);
 
   // Focus visible range when user selects a trade in the ledger.
   useEffect(() => {

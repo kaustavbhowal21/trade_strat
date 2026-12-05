@@ -137,7 +137,7 @@ export interface TradeRecord {
   net_pnl: number;
   return_pct: number;
   holding_bars: number;
-  exit_reason: 'signal' | 'stop_loss' | 'take_profit' | 'trailing_stop' | 'reversal';
+  exit_reason: 'signal' | 'stop_loss' | 'take_profit' | 'trailing_stop' | 'reversal' | 'manual';
 }
 
 export interface OpenPositionSummary {
@@ -430,3 +430,131 @@ export interface DatasetDownloadResponse {
   ticker: TickerMetadata | null;
   status: DatasetStatusResponse;
 }
+
+export interface ManualSessionConfig {
+  initial_capital: number;
+  commission_bps: number;
+  fixed_commission: number;
+  slippage_bps: number;
+  allow_short: boolean;
+  allow_fractional_shares: boolean;
+  interval: string;
+  risk_free_rate: number;
+}
+
+export interface ManualExecutionRecord {
+  exec_id: number;
+  bar_index: number;
+  timestamp: number;
+  time: string;
+  side: 'BUY' | 'SELL';
+  quantity: number;
+  raw_price: number;
+  fill_price: number;
+  notional: number;
+  commission: number;
+  slippage_cost: number;
+  realized_pnl: number;
+  cash_after: number;
+  position_qty_after: number;
+}
+
+export interface ManualPortfolioState {
+  initial_capital: number;
+  cash: number;
+  equity: number;
+  stock_value: number;
+  position_side: 'long' | 'short' | 'flat';
+  position_qty: number;
+  avg_entry_price: number | null;
+  mark_price: number;
+  unrealized_pnl: number;
+  unrealized_return_pct: number;
+  realized_pnl: number;
+  total_return_pct: number;
+  total_volume_traded: number;
+  buy_count: number;
+  sell_count: number;
+  max_buy_qty: number;
+  max_sell_qty: number;
+}
+
+export interface ManualInitMessage {
+  type: 'init';
+  symbol: string;
+  interval: string;
+  start: string;
+  end: string;
+  total_eval_bars: number;
+  seconds_per_bar: number;
+  indicator_meta: ReplayIndicatorMeta[];
+  warmup: Array<{
+    bar: OHLCVBar;
+    indicators: Record<string, Record<string, number | null>>;
+  }>;
+  portfolio: ManualPortfolioState;
+  metrics: PerformanceMetrics;
+}
+
+export interface ManualTickMessage {
+  type: 'tick';
+  eval_index: number;
+  total_eval_bars: number;
+  bars: OHLCVBar[];
+  indicators: Record<string, Record<string, Array<number | null>>>;
+  equity_points: EquityPoint[];
+  portfolio: ManualPortfolioState;
+  open_position: OpenPositionSummary | null;
+  metrics: PerformanceMetrics;
+}
+
+export interface ManualOrderAckMessage {
+  type: 'order_filled';
+  execution: ManualExecutionRecord;
+  new_trades: TradeRecord[];
+  equity_point: EquityPoint;
+  portfolio: ManualPortfolioState;
+  open_position: OpenPositionSummary | null;
+  metrics: PerformanceMetrics;
+}
+
+export interface ManualOrderRejectedMessage {
+  type: 'order_rejected';
+  code: string;
+  detail: string;
+  side: 'buy' | 'sell';
+  requested_qty: number | null;
+}
+
+export interface ManualIndicatorsUpdatedMessage {
+  type: 'indicators_updated';
+  indicator_meta: ReplayIndicatorMeta[];
+  indicators: Record<string, Record<string, Array<number | null>>>;
+}
+
+export interface ManualEndedMessage {
+  type: 'ended';
+  reason: 'stopped' | 'completed';
+  eval_index: number;
+  total_eval_bars: number;
+  evaluation_start: string;
+  evaluation_end: string;
+  closed_on_stop: boolean;
+  forced_closing_execution: ManualExecutionRecord | null;
+  portfolio: ManualPortfolioState;
+  metrics: PerformanceMetrics;
+  equity_curve: EquityPoint[];
+  trades: TradeRecord[];
+  executions: ManualExecutionRecord[];
+  open_position: OpenPositionSummary | null;
+}
+
+export type ManualServerMessage =
+  | ManualInitMessage
+  | ManualTickMessage
+  | ManualOrderAckMessage
+  | ManualOrderRejectedMessage
+  | ManualIndicatorsUpdatedMessage
+  | ManualEndedMessage
+  | { type: 'paused'; eval_index: number }
+  | { type: 'error'; detail: string };

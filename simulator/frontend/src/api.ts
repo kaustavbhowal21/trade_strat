@@ -188,6 +188,11 @@ export function buildReplayWebSocketUrl(): string {
   return `${protocol}//${window.location.host}/ws/simulate`;
 }
 
+export function buildManualTradeWebSocketUrl(): string {
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${protocol}//${window.location.host}/ws/manual-trade`;
+}
+
 export interface CompareStrategiesParams {
   symbol: string;
   interval: string;

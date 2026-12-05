@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Time, UTCTimestamp } from 'lightweight-charts';
 import {
+  buildManualTradeWebSocketUrl,
   buildReplayWebSocketUrl,
   clearMarketCache,
   computeIndicatorsForChart,
@@ -17,6 +18,15 @@ import { downloadReportJson, downloadTradesCsv } from './utils/export';
 import { ComparePanel } from './components/ComparePanel';
 import { EquityChart } from './components/EquityChart';
 import { IndicatorBrowserDialog } from './components/IndicatorBrowserDialog';
+import { ManualControlBar } from './components/ManualControlBar';
+import { ManualEndSummaryModal } from './components/ManualEndSummaryModal';
+import { ManualExecutionsTable } from './components/ManualExecutionsTable';
+import { ManualLiveSidebarPanel } from './components/ManualLiveSidebarPanel';
+import { ManualOrderTicket } from './components/ManualOrderTicket';
+import {
+  ManualSessionSetup,
+  type ManualSessionStatus,
+} from './components/ManualSessionSetup';
 import { MetricsPanel } from './components/MetricsPanel';
 import { RuleBuilder, defaultCustomRules } from './components/RuleBuilder';
 import { SweepPanel } from './components/SweepPanel';
@@ -33,6 +43,11 @@ import type {
   IndicatorSeriesOutput,
   IndicatorSpec,
   IntervalSpec,
+  ManualEndedMessage,
+  ManualExecutionRecord,
+  ManualPortfolioState,
+  ManualServerMessage,
+  ManualSessionConfig,
   OHLCVBar,
   OpenPositionSummary,
   PerformanceMetrics,
@@ -59,7 +74,44 @@ const STARTER_TICKERS: Array<{ symbol: string; label: string }> = [
 ];
 
 type TabId = 'metrics' | 'equity' | 'trades' | 'compare' | 'sweep';
+type ManualTabId = 'metrics' | 'equity' | 'trades' | 'executions';
+type WorkspaceMode = 'strategy' | 'manual';
 type ThemeMode = 'system' | 'dark' | 'light';
+
+const DEFAULT_MANUAL_CONFIG: ManualSessionConfig = {
+  initial_capital: 10000,
+  commission_bps: 10,
+  fixed_commission: 0,
+  slippage_bps: 5,
+  allow_short: false,
+  allow_fractional_shares: true,
+  interval: '1h',
+  risk_free_rate: 0.0,
+};
+
+function toLocalDateTimeInput(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function localInputToUtcIso(value: string): string | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return null;
+  return parsed.toISOString().slice(0, 19) + 'Z';
+}
+
+function defaultManualRange(): { start: string; end: string } {
+  const end = new Date();
+  const start = new Date(end);
+  start.setDate(end.getDate() - 14);
+  start.setHours(9, 30, 0, 0);
+  return {
+    start: toLocalDateTimeInput(start),
+    end: toLocalDateTimeInput(end),
+  };
+}
 
 const DEFAULT_CONFIG: BacktestConfig = {
   initial_capital: 10000,
@@ -92,6 +144,8 @@ function defaultDateRange(): { start: string; end: string } {
 
 export function App() {
   const initialDates = useMemo(() => defaultDateRange(), []);
+  const initialManualDates = useMemo(() => defaultManualRange(), []);
+  const [workspace, setWorkspace] = useState<WorkspaceMode>('strategy');
 
   // Theme management respecting prefers-color-scheme change events + optional manual override.
   const [themeMode, setThemeMode] = useState<ThemeMode>('system');
@@ -168,6 +222,37 @@ export function App() {
   const [replayCursor, setReplayCursor] = useState(0);
   const [replayTotal, setReplayTotal] = useState(0);
   const [speedMs, setSpeedMs] = useState(120);
+
+  // Manual Paper Trading state
+  const manualWsRef = useRef<WebSocket | null>(null);
+  const manualWarmupRef = useRef<number>(0);
+  const [manualInterval, setManualInterval] = useState('1h');
+  const [manualStartDT, setManualStartDT] = useState(initialManualDates.start);
+  const [manualEndDT, setManualEndDT] = useState(initialManualDates.end);
+  const [manualUseCurrentEnd, setManualUseCurrentEnd] = useState(true);
+  const [manualConfig, setManualConfig] = useState<ManualSessionConfig>(DEFAULT_MANUAL_CONFIG);
+  const [manualStatus, setManualStatus] = useState<ManualSessionStatus>('idle');
+  const [manualPlaying, setManualPlaying] = useState(false);
+  const [manualCursor, setManualCursor] = useState(0);
+  const [manualTotal, setManualTotal] = useState(0);
+  const [manualSecPerBar, setManualSecPerBar] = useState(3600);
+  const [manualSpeedSec, setManualSpeedSec] = useState(3600);
+  const [manualSkipGaps, setManualSkipGaps] = useState(true);
+  const [manualCloseOnStop, setManualCloseOnStop] = useState(false);
+  const [manualBars, setManualBars] = useState<OHLCVBar[]>([]);
+  const [manualWarmupBars, setManualWarmupBars] = useState(0);
+  const [manualIndicators, setManualIndicators] = useState<IndicatorSeriesOutput[]>([]);
+  const [manualEquityCurve, setManualEquityCurve] = useState<EquityPoint[]>([]);
+  const [manualTrades, setManualTrades] = useState<TradeRecord[]>([]);
+  const [manualExecutions, setManualExecutions] = useState<ManualExecutionRecord[]>([]);
+  const [manualPortfolio, setManualPortfolio] = useState<ManualPortfolioState | null>(null);
+  const [manualOpenPosition, setManualOpenPosition] = useState<OpenPositionSummary | null>(null);
+  const [manualMetrics, setManualMetrics] = useState<PerformanceMetrics | null>(null);
+  const [manualSummary, setManualSummary] = useState<ManualEndedMessage | null>(null);
+  const [manualSummaryOpen, setManualSummaryOpen] = useState(false);
+  const [manualSetupError, setManualSetupError] = useState<string | null>(null);
+  const [manualOrderError, setManualOrderError] = useState<string | null>(null);
+  const [manualTab, setManualTab] = useState<ManualTabId>('metrics');
 
   // Accessible Tabs + beforematch state
   const [activeTab, setActiveTab] = useState<TabId>('metrics');
@@ -277,10 +362,11 @@ export function App() {
     };
   }, []);
 
-  // Clean up WebSocket on unmount.
+  // Clean up WebSockets on unmount.
   useEffect(() => {
     return () => {
       wsRef.current?.close();
+      manualWsRef.current?.close();
     };
   }, []);
 
@@ -338,11 +424,20 @@ export function App() {
         return;
       }
       try {
+        const effInterval = workspace === 'manual' ? manualInterval : interval;
+        const effStart =
+          workspace === 'manual' ? localInputToUtcIso(manualStartDT) : startDate || null;
+        const effEnd =
+          workspace === 'manual'
+            ? manualUseCurrentEnd
+              ? null
+              : localInputToUtcIso(manualEndDT)
+            : endDate || null;
         const status = await fetchDatasetStatus({
           symbol: sym,
-          interval,
-          start: startDate || null,
-          end: endDate || null,
+          interval: effInterval,
+          start: effStart,
+          end: effEnd,
           adjusted: true,
           warmup_bars: warmupHint,
         });
@@ -354,7 +449,18 @@ export function App() {
         setDatasetStatus(null);
       }
     },
-    [symbol, interval, startDate, endDate, warmupHint],
+    [
+      symbol,
+      workspace,
+      manualInterval,
+      manualStartDT,
+      manualUseCurrentEnd,
+      manualEndDT,
+      interval,
+      startDate,
+      endDate,
+      warmupHint,
+    ],
   );
 
   useEffect(() => {
@@ -396,6 +502,281 @@ export function App() {
     }
     setReplayPlaying(false);
   }, []);
+
+  const closeManualSocket = useCallback(() => {
+    if (manualWsRef.current) {
+      manualWsRef.current.close();
+      manualWsRef.current = null;
+    }
+    setManualPlaying(false);
+  }, []);
+
+  const handleSwitchWorkspace = (nextMode: WorkspaceMode) => {
+    if (nextMode === workspace) return;
+    if (nextMode === 'manual') {
+      closeReplaySocket();
+    } else {
+      closeManualSocket();
+    }
+    setWorkspace(nextMode);
+  };
+
+  const sendManualCommand = useCallback((cmd: Record<string, unknown>) => {
+    if (manualWsRef.current && manualWsRef.current.readyState === WebSocket.OPEN) {
+      manualWsRef.current.send(JSON.stringify(cmd));
+      return true;
+    }
+    return false;
+  }, []);
+
+  const handleStartManualSession = () => {
+    const cleanSym = symbol.trim().toUpperCase();
+    if (!SYMBOL_VALID_RE.test(cleanSym)) {
+      setManualSetupError('Enter a valid ticker symbol (e.g. AAPL, BTC-USD, RELIANCE.NS).');
+      return;
+    }
+    const startIso = localInputToUtcIso(manualStartDT);
+    if (!startIso) {
+      setManualSetupError('Select a valid Start Date & Time in the past.');
+      return;
+    }
+    const startMs = Date.parse(startIso);
+    if (startMs >= Date.now()) {
+      setManualSetupError('Start Date & Time must be in the past.');
+      return;
+    }
+
+    let endIso: string | null = null;
+    if (!manualUseCurrentEnd) {
+      endIso = localInputToUtcIso(manualEndDT);
+      if (!endIso) {
+        setManualSetupError('Select a valid End Date & Time.');
+        return;
+      }
+      if (Date.parse(endIso) <= startMs) {
+        setManualSetupError('End Date & Time must be later than Start Date & Time.');
+        return;
+      }
+    }
+
+    closeManualSocket();
+    setManualSetupError(null);
+    setManualOrderError(null);
+    setManualSummary(null);
+    setManualSummaryOpen(false);
+    setFocusRange(null);
+    setManualStatus('starting');
+
+    const ws = new WebSocket(buildManualTradeWebSocketUrl());
+    manualWsRef.current = ws;
+
+    ws.onopen = () => {
+      ws.send(
+        JSON.stringify({
+          action: 'start',
+          close_on_stop: manualCloseOnStop,
+          payload: {
+            symbol: cleanSym,
+            interval: manualInterval,
+            start: startIso,
+            end: endIso,
+            adjusted: true,
+            refresh: refreshData,
+            extra_indicators: extraIndicators,
+            auto_warmup: true,
+            config: { ...manualConfig, interval: manualInterval },
+            market_speed_sec: manualSpeedSec,
+            skip_market_gaps: manualSkipGaps,
+            auto_play: true,
+          },
+        }),
+      );
+    };
+
+    ws.onmessage = (event) => {
+      const msg = JSON.parse(event.data) as ManualServerMessage;
+
+      if (msg.type === 'error') {
+        setManualPlaying(false);
+        setManualStatus((prev) => (prev === 'starting' ? 'idle' : prev));
+        setManualSetupError(msg.detail);
+        return;
+      }
+
+      if (msg.type === 'order_rejected') {
+        setManualOrderError(msg.detail);
+        return;
+      }
+
+      if (msg.type === 'init') {
+        manualWarmupRef.current = msg.warmup.length;
+        setManualWarmupBars(msg.warmup.length);
+        setManualTotal(msg.total_eval_bars);
+        setManualSecPerBar(msg.seconds_per_bar);
+        setManualCursor(0);
+        setManualBars(msg.warmup.map((w) => w.bar));
+        setManualEquityCurve([]);
+        setManualTrades([]);
+        setManualExecutions([]);
+        setManualPortfolio(msg.portfolio);
+        setManualOpenPosition(null);
+        setManualMetrics(msg.metrics);
+
+        const initialInds: IndicatorSeriesOutput[] = msg.indicator_meta.map((m) => {
+          const series: Record<string, Array<number | null>> = {};
+          m.outputs.forEach((out) => {
+            series[out] = msg.warmup.map((w) => w.indicators[m.key]?.[out] ?? null);
+          });
+          return { key: m.key, id: m.id, pane: m.pane, params: {}, series };
+        });
+        setManualIndicators(initialInds);
+        setManualStatus('running');
+        setManualPlaying(true);
+        setStatusNote(
+          `Manual session active on ${msg.symbol} (${msg.interval}) from ${msg.start} → ${msg.end}.`,
+        );
+        void refreshDatasetMeta(msg.symbol);
+        return;
+      }
+
+      if (msg.type === 'tick') {
+        setManualCursor(msg.eval_index);
+        setManualBars((prev) => [...prev, ...msg.bars]);
+        setManualEquityCurve((prev) => [...prev, ...msg.equity_points]);
+        setManualPortfolio(msg.portfolio);
+        setManualOpenPosition(msg.open_position);
+        setManualMetrics(msg.metrics);
+        setManualIndicators((prev) =>
+          prev.map((ind) => {
+            const nextSeries: Record<string, Array<number | null>> = {};
+            for (const outName of Object.keys(ind.series)) {
+              const incoming = msg.indicators[ind.key]?.[outName] ?? [];
+              nextSeries[outName] = [...ind.series[outName], ...incoming];
+            }
+            return { ...ind, series: nextSeries };
+          }),
+        );
+        return;
+      }
+
+      if (msg.type === 'order_filled') {
+        setManualOrderError(null);
+        setManualExecutions((prev) => [...prev, msg.execution]);
+        if (msg.new_trades.length > 0) {
+          setManualTrades((prev) => [...prev, ...msg.new_trades]);
+        }
+        setManualEquityCurve((prev) =>
+          prev.length > 0 ? [...prev.slice(0, -1), msg.equity_point] : [msg.equity_point],
+        );
+        setManualPortfolio(msg.portfolio);
+        setManualOpenPosition(msg.open_position);
+        setManualMetrics(msg.metrics);
+        return;
+      }
+
+      if (msg.type === 'indicators_updated') {
+        const nextInds: IndicatorSeriesOutput[] = msg.indicator_meta.map((m) => ({
+          key: m.key,
+          id: m.id,
+          pane: m.pane,
+          params: {},
+          series: msg.indicators[m.key] ?? {},
+        }));
+        setManualIndicators(nextInds);
+        return;
+      }
+
+      if (msg.type === 'paused') {
+        setManualPlaying(false);
+        setManualStatus((prev) => (prev === 'running' ? 'paused' : prev));
+        return;
+      }
+
+      if (msg.type === 'ended') {
+        setManualPlaying(false);
+        setManualStatus('ended');
+        setManualPortfolio(msg.portfolio);
+        setManualMetrics(msg.metrics);
+        setManualEquityCurve(msg.equity_curve);
+        setManualTrades(msg.trades);
+        setManualExecutions(msg.executions);
+        setManualOpenPosition(msg.open_position);
+        setManualSummary(msg);
+        setManualSummaryOpen(true);
+        setStatusNote(
+          `Manual session ${msg.reason === 'stopped' ? 'stopped' : 'completed'} at ${msg.evaluation_end} • Final Equity: $${msg.portfolio.equity.toFixed(2)} (${msg.metrics.total_return_pct >= 0 ? '+' : ''}${msg.metrics.total_return_pct.toFixed(2)}%).`,
+        );
+      }
+    };
+
+    ws.onerror = () => {
+      setManualPlaying(false);
+      setManualStatus('idle');
+      setManualSetupError('WebSocket connection error during manual trading session.');
+    };
+
+    ws.onclose = () => {
+      setManualPlaying(false);
+      setManualStatus((prev) =>
+        prev === 'running' || prev === 'paused' || prev === 'starting' ? 'ended' : prev,
+      );
+    };
+  };
+
+  const handleManualOrder = (side: 'buy' | 'sell', rawQty: string) => {
+    if (manualStatus !== 'running' && manualStatus !== 'paused') {
+      setManualOrderError('Start an active manual session before submitting buy or sell orders.');
+      return;
+    }
+    const trimmed = rawQty.trim();
+    const parsed = Number(trimmed);
+    if (!trimmed || !Number.isFinite(parsed) || parsed <= 0) {
+      setManualOrderError('Enter a valid positive trade volume greater than 0.');
+      return;
+    }
+    if (!manualConfig.allow_fractional_shares && Math.abs(parsed - Math.round(parsed)) > 1e-6) {
+      setManualOrderError('Fractional volumes are disabled. Enter a whole-number quantity.');
+      return;
+    }
+    setManualOrderError(null);
+    if (!sendManualCommand({ action: side, quantity: parsed })) {
+      setManualOrderError('Trading connection is not open. Start a new session to trade.');
+    }
+  };
+
+  const handleManualDownloadData = async () => {
+    const cleanSym = symbol.trim().toUpperCase();
+    if (!SYMBOL_VALID_RE.test(cleanSym)) {
+      setManualSetupError('Enter a valid ticker symbol before downloading.');
+      return;
+    }
+    const startIso = localInputToUtcIso(manualStartDT);
+    const endIso = manualUseCurrentEnd ? null : localInputToUtcIso(manualEndDT);
+    setBusyDownloadSymbol(cleanSym);
+    setManualSetupError(null);
+    try {
+      const res = await downloadDataset({
+        symbol: cleanSym,
+        interval: manualInterval,
+        start: startIso,
+        end: endIso,
+        adjusted: true,
+        warmup_bars: Math.max(warmupHint, 120),
+        refresh: refreshData,
+        include_metadata: true,
+      });
+      setDatasetStatus(res.status);
+      if (res.ticker) setTickerInfo(res.ticker);
+      void refreshDatasetMeta(res.ohlcv.symbol);
+      setStatusNote(
+        `Downloaded ${res.ohlcv.bar_count} bars for ${res.ohlcv.symbol} (${res.ohlcv.interval}). Ready for Manual Trading.`,
+      );
+    } catch (err) {
+      setManualSetupError(err instanceof Error ? err.message : 'Dataset download failed.');
+    } finally {
+      setBusyDownloadSymbol(null);
+    }
+  };
 
   const executeBacktestWithParams = async (
     overrideParams?: Record<string, unknown>,
@@ -770,6 +1151,15 @@ export function App() {
 
   const syncChartIndicators = useCallback(
     async (nextExtra: IndicatorConfig[], fetchIfEmpty = true) => {
+      if (workspace === 'manual') {
+        if (manualStatus === 'running' || manualStatus === 'paused') {
+          sendManualCommand({
+            action: 'update_indicators',
+            extra_indicators: nextExtra,
+          });
+        }
+        return;
+      }
       if (mode === 'replay') return;
       const targetSym = symbol.trim().toUpperCase();
       if (!SYMBOL_VALID_RE.test(targetSym)) return;
@@ -802,7 +1192,20 @@ export function App() {
         setErrorMsg(err instanceof Error ? err.message : 'Failed to compute chart indicators.');
       }
     },
-    [mode, symbol, interval, startDate, endDate, warmupHint, bars.length, metrics, refreshDatasetMeta],
+    [
+      workspace,
+      manualStatus,
+      sendManualCommand,
+      mode,
+      symbol,
+      interval,
+      startDate,
+      endDate,
+      warmupHint,
+      bars.length,
+      metrics,
+      refreshDatasetMeta,
+    ],
   );
 
   const handleAddIndicatorConfig = (nextCfg: IndicatorConfig) => {
@@ -852,129 +1255,170 @@ export function App() {
         <div className="brand-block">
           <h1 className="brand-title">Quant Trading Simulator</h1>
           <span className="phase-badge">yfinance</span>
+          <div className="mode-switcher" role="group" aria-label="Simulator Workspace Mode">
+            <button
+              type="button"
+              className="mode-tab"
+              aria-pressed={workspace === 'strategy'}
+              onClick={() => handleSwitchWorkspace('strategy')}
+            >
+              Strategy Backtest
+            </button>
+            <button
+              type="button"
+              className="mode-tab"
+              aria-pressed={workspace === 'manual'}
+              onClick={() => handleSwitchWorkspace('manual')}
+            >
+              Manual Trading
+            </button>
+          </div>
         </div>
 
-        <form ref={formRef} className="market-form" onSubmit={handleRunBacktest}>
-          <div className="field" style={{ inlineSize: '158px' }}>
-            <label htmlFor="symbol-input">Ticker</label>
-            <div className="ticker-input-group">
-              <input
-                id="symbol-input"
-                name="symbol"
-                type="text"
-                list="popular-tickers"
-                required
-                pattern="[A-Za-z0-9.=^-]{1,20}"
-                autoCorrect="off"
-                spellCheck={false}
-                value={symbol}
-                data-error="symbol-error"
-                onChange={(e) => {
-                  setSymbol(e.target.value.toUpperCase());
-                  setTickerInfo(null);
-                }}
-                placeholder="AAPL"
-              />
-              <button
-                type="button"
-                className="btn btn-ticker-browse"
-                title="Browse & search all Yahoo Finance tickers and local datasets"
-                onClick={() => setExplorerOpen(true)}
-              >
-                All…
-              </button>
+        {workspace === 'strategy' ? (
+          <form ref={formRef} className="market-form" onSubmit={handleRunBacktest}>
+            <div className="field" style={{ inlineSize: '158px' }}>
+              <label htmlFor="symbol-input">Ticker</label>
+              <div className="ticker-input-group">
+                <input
+                  id="symbol-input"
+                  name="symbol"
+                  type="text"
+                  list="popular-tickers"
+                  required
+                  pattern="[A-Za-z0-9.=^-]{1,20}"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  value={symbol}
+                  data-error="symbol-error"
+                  onChange={(e) => {
+                    setSymbol(e.target.value.toUpperCase());
+                    setTickerInfo(null);
+                  }}
+                  placeholder="AAPL"
+                />
+                <button
+                  type="button"
+                  className="btn btn-ticker-browse"
+                  title="Browse & search all Yahoo Finance tickers and local datasets"
+                  onClick={() => setExplorerOpen(true)}
+                >
+                  All…
+                </button>
+              </div>
+              <datalist id="popular-tickers">
+                {datalistTickers.map(([sym, label]) => (
+                  <option key={sym} value={sym}>
+                    {label}
+                  </option>
+                ))}
+              </datalist>
+              <span id="symbol-error" className="error-msg">
+                Error: Enter a valid ticker (e.g. AAPL, BTC-USD, RELIANCE.NS).
+              </span>
             </div>
-            <datalist id="popular-tickers">
-              {datalistTickers.map(([sym, label]) => (
-                <option key={sym} value={sym}>
-                  {label}
-                </option>
-              ))}
-            </datalist>
-            <span id="symbol-error" className="error-msg">
-              Error: Enter a valid ticker (e.g. AAPL, BTC-USD, RELIANCE.NS).
-            </span>
-          </div>
 
-          <div className="field" style={{ inlineSize: '132px' }}>
-            <label htmlFor="interval-select">Interval</label>
-            <select
-              id="interval-select"
-              value={interval}
-              onChange={(e) => setInterval(e.target.value)}
-            >
-              {(intervals.length > 0
-                ? intervals
-                : [{ interval: '1d', label: '1 Day' } as IntervalSpec]
-              ).map((item) => (
-                <option key={item.interval} value={item.interval}>
-                  {item.label} ({item.interval})
-                </option>
-              ))}
-            </select>
-          </div>
+            <div className="field" style={{ inlineSize: '132px' }}>
+              <label htmlFor="interval-select">Interval</label>
+              <select
+                id="interval-select"
+                value={interval}
+                onChange={(e) => setInterval(e.target.value)}
+              >
+                {(intervals.length > 0
+                  ? intervals
+                  : [{ interval: '1d', label: '1 Day' } as IntervalSpec]
+                ).map((item) => (
+                  <option key={item.interval} value={item.interval}>
+                    {item.label} ({item.interval})
+                  </option>
+                ))}
+              </select>
+            </div>
 
-          <div className="field" style={{ inlineSize: '136px' }}>
-            <label htmlFor="start-input">Start Date</label>
-            <input
-              id="start-input"
-              type="date"
-              required
-              value={startDate}
-              data-error="start-error"
-              onChange={(e) => setStartDate(e.target.value)}
-            />
-            <span id="start-error" className="error-msg">
-              Error: Select a valid start date.
-            </span>
-          </div>
+            <div className="field" style={{ inlineSize: '136px' }}>
+              <label htmlFor="start-input">Start Date</label>
+              <input
+                id="start-input"
+                type="date"
+                required
+                value={startDate}
+                data-error="start-error"
+                onChange={(e) => setStartDate(e.target.value)}
+              />
+              <span id="start-error" className="error-msg">
+                Error: Select a valid start date.
+              </span>
+            </div>
 
-          <div className="field" style={{ inlineSize: '136px' }}>
-            <label htmlFor="end-input">End Date</label>
-            <input
-              id="end-input"
-              type="date"
-              required
-              value={endDate}
-              data-error="end-error"
-              onChange={(e) => setEndDate(e.target.value)}
-            />
-            <span id="end-error" className="error-msg">
-              Error: Select a valid end date.
-            </span>
-          </div>
+            <div className="field" style={{ inlineSize: '136px' }}>
+              <label htmlFor="end-input">End Date</label>
+              <input
+                id="end-input"
+                type="date"
+                required
+                value={endDate}
+                data-error="end-error"
+                onChange={(e) => setEndDate(e.target.value)}
+              />
+              <span id="end-error" className="error-msg">
+                Error: Select a valid end date.
+              </span>
+            </div>
 
+            <div className="header-actions-wrap">
+              <span className="field-spacer" aria-hidden="true">
+                &nbsp;
+              </span>
+              <div className="header-actions">
+                <button
+                  type="button"
+                  className={`btn ${
+                    datasetStatus && !datasetStatus.window_cached ? 'btn-download-needed' : ''
+                  }`}
+                  title="Download OHLCV dataset from yfinance into local cache"
+                  onClick={() => void handleDownloadDataset()}
+                  disabled={loading || busyDownloadSymbol !== null}
+                >
+                  {busyDownloadSymbol !== null ? 'Downloading…' : 'Download Data'}
+                </button>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={loading || busyDownloadSymbol !== null}
+                >
+                  {loading && mode !== 'replay' ? 'Running…' : 'Run Backtest'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={loading || busyDownloadSymbol !== null}
+                  onClick={handleStartReplay}
+                >
+                  Live Replay
+                </button>
+                <select
+                  aria-label="Color theme"
+                  className="theme-select"
+                  value={themeMode}
+                  onChange={(e) => setThemeMode(e.target.value as ThemeMode)}
+                >
+                  <option value="system">Theme: Auto</option>
+                  <option value="dark">Theme: Dark</option>
+                  <option value="light">Theme: Light</option>
+                </select>
+              </div>
+            </div>
+          </form>
+        ) : (
           <div className="header-actions-wrap">
-            <span className="field-spacer" aria-hidden="true">
-              &nbsp;
-            </span>
             <div className="header-actions">
-              <button
-                type="button"
-                className={`btn ${
-                  datasetStatus && !datasetStatus.window_cached ? 'btn-download-needed' : ''
-                }`}
-                title="Download OHLCV dataset from yfinance into local cache"
-                onClick={() => void handleDownloadDataset()}
-                disabled={loading || busyDownloadSymbol !== null}
-              >
-                {busyDownloadSymbol !== null ? 'Downloading…' : 'Download Data'}
-              </button>
-              <button
-                type="submit"
-                className="btn btn-primary"
-                disabled={loading || busyDownloadSymbol !== null}
-              >
-                {loading && mode !== 'replay' ? 'Running…' : 'Run Backtest'}
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary"
-                disabled={loading || busyDownloadSymbol !== null}
-                onClick={handleStartReplay}
-              >
-                Live Replay
-              </button>
+              <span className="muted-caption">
+                Manual Paper Trading Mode • Fixed Portfolio:{' '}
+                <strong className="mono-stat">
+                  ${manualConfig.initial_capital.toLocaleString()}
+                </strong>
+              </span>
               <select
                 aria-label="Color theme"
                 className="theme-select"
@@ -987,11 +1431,137 @@ export function App() {
               </select>
             </div>
           </div>
-        </form>
+        )}
       </header>
 
       <aside className="sidebar scroller" aria-label="Strategy and Execution Controls">
-        <section className="studio-card">
+        {workspace === 'manual' ? (
+          <>
+            <ManualSessionSetup
+              symbol={symbol}
+              interval={manualInterval}
+              intervals={intervals}
+              startDateTime={manualStartDT}
+              endDateTime={manualEndDT}
+              useCurrentEnd={manualUseCurrentEnd}
+              config={manualConfig}
+              sessionStatus={manualStatus}
+              setupError={manualSetupError}
+              busyDownload={busyDownloadSymbol !== null}
+              datasetStatus={datasetStatus}
+              onSymbolChange={(next) => {
+                setSymbol(next);
+                setTickerInfo(null);
+                setManualSetupError(null);
+              }}
+              onOpenExplorer={() => setExplorerOpen(true)}
+              onIntervalChange={(next) => {
+                setManualInterval(next);
+                setManualConfig((prev) => ({ ...prev, interval: next }));
+                setManualSetupError(null);
+              }}
+              onStartDateTimeChange={(next) => {
+                setManualStartDT(next);
+                setManualSetupError(null);
+              }}
+              onEndDateTimeChange={(next) => {
+                setManualEndDT(next);
+                setManualSetupError(null);
+              }}
+              onUseCurrentEndChange={(next) => {
+                setManualUseCurrentEnd(next);
+                setManualSetupError(null);
+              }}
+              onConfigChange={setManualConfig}
+              onStartSession={handleStartManualSession}
+              onDownloadData={() => void handleManualDownloadData()}
+            />
+
+            <ManualOrderTicket
+              symbol={symbol}
+              portfolio={manualPortfolio}
+              config={manualConfig}
+              currentBar={manualBars.length > manualWarmupBars ? manualBars[manualBars.length - 1] : null}
+              prevBar={manualBars.length > manualWarmupBars + 1 ? manualBars[manualBars.length - 2] : null}
+              sessionActive={manualStatus === 'running' || manualStatus === 'paused'}
+              orderError={manualOrderError}
+              onClearError={() => setManualOrderError(null)}
+              onBuy={(qty) => handleManualOrder('buy', qty)}
+              onSell={(qty) => handleManualOrder('sell', qty)}
+              onClosePosition={() => {
+                setManualOrderError(null);
+                if (!sendManualCommand({ action: 'close_position' })) {
+                  setManualOrderError('Start an active manual session before closing a position.');
+                }
+              }}
+            />
+
+            <ManualLiveSidebarPanel
+              symbol={symbol.trim().toUpperCase()}
+              portfolio={manualPortfolio}
+              metrics={manualMetrics}
+              openPosition={manualOpenPosition}
+              initialCapital={manualConfig.initial_capital}
+            />
+
+            <section className="studio-card">
+              <div className="studio-card-head">
+                <h2>Chart Indicators ({indicatorCatalog.length})</h2>
+                <button
+                  type="button"
+                  className="btn btn-compact btn-secondary"
+                  onClick={() => setIndicatorBrowserOpen(true)}
+                >
+                  Browse All
+                </button>
+              </div>
+              <div className="indicator-picker-row">
+                <div className="field">
+                  <label htmlFor="manual-extra-indicator-select">Overlay / Oscillator</label>
+                  <select
+                    id="manual-extra-indicator-select"
+                    value={newExtraIndId}
+                    onChange={(e) => setNewExtraIndId(e.target.value)}
+                  >
+                    {groupedIndicators.map((group) => (
+                      <optgroup key={group.category} label={group.label}>
+                        {group.items.map((ind) => (
+                          <option key={ind.id} value={ind.id}>
+                            {ind.name} ({ind.pane})
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                </div>
+                <button type="button" className="btn btn-secondary" onClick={handleAddExtraIndicator}>
+                  + Add
+                </button>
+              </div>
+              <div className="indicator-pill-list">
+                {extraIndicators.map((ind, idx) => (
+                  <span key={`${ind.alias ?? ind.id}-${idx}`} className="indicator-chip">
+                    <span>
+                      {ind.id.toUpperCase()}
+                      {Object.keys(ind.params).length > 0
+                        ? `(${Object.values(ind.params).join(',')})`
+                        : ''}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${ind.id}`}
+                      onClick={() => handleRemoveExtraIndicator(idx)}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            </section>
+          </>
+        ) : (
+          <>
+            <section className="studio-card">
           <h2>Strategy</h2>
           <div className="field">
             <label htmlFor="strategy-select">
@@ -1435,9 +2005,203 @@ export function App() {
             Clear Cached Data ({symbol.trim().toUpperCase()})
           </button>
         </section>
+          </>
+        )}
       </aside>
 
       <main className="main-workspace">
+        {workspace === 'manual' ? (
+          <>
+            <div className="status-banner">
+              <span>{statusNote}</span>
+              {manualPortfolio && (
+                <span className="phase-badge mono-stat">
+                  Equity: ${manualPortfolio.equity.toFixed(2)} • Cash: $
+                  {manualPortfolio.cash.toFixed(2)}
+                </span>
+              )}
+              {manualSummary && (
+                <div style={{ display: 'flex', gap: '0.4rem', marginInlineStart: 'auto' }}>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() =>
+                      downloadTradesCsv(symbol, 'manual_trading', manualTrades)
+                    }
+                  >
+                    Export CSV
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() =>
+                      downloadReportJson({
+                        symbol: symbol.trim().toUpperCase(),
+                        interval: manualInterval,
+                        strategy_id: 'manual_trading',
+                        params: {
+                          reason: manualSummary.reason,
+                          executions_count: manualExecutions.length,
+                        },
+                        config: {
+                          ...manualConfig,
+                          position_sizing: 'fixed_shares',
+                          position_size_value: 1,
+                          stop_loss_pct: null,
+                          take_profit_pct: null,
+                          trailing_stop_pct: null,
+                          execution_timing: 'same_close',
+                          warmup_bars: manualWarmupBars,
+                          atr_period: 14,
+                        },
+                        metrics: manualSummary.metrics,
+                        trades: manualTrades,
+                        bars: manualBars,
+                      })
+                    }
+                  >
+                    Export JSON
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <ManualControlBar
+              sessionStatus={manualStatus}
+              playing={manualPlaying}
+              evalCursor={manualCursor}
+              totalBars={manualTotal}
+              currentBar={
+                manualBars.length > manualWarmupBars
+                  ? manualBars[manualBars.length - 1]
+                  : null
+              }
+              secondsPerBar={manualSecPerBar}
+              marketSpeedSec={manualSpeedSec}
+              skipMarketGaps={manualSkipGaps}
+              closeOnStop={manualCloseOnStop}
+              onPlay={() => {
+                setManualPlaying(true);
+                setManualStatus('running');
+                sendManualCommand({ action: 'play' });
+              }}
+              onPause={() => {
+                sendManualCommand({ action: 'pause' });
+              }}
+              onStep={(count) => {
+                setManualPlaying(false);
+                setManualStatus('paused');
+                sendManualCommand({ action: 'step', count });
+              }}
+              onSpeedChange={(nextSpeed) => {
+                setManualSpeedSec(nextSpeed);
+                sendManualCommand({
+                  action: 'set_speed',
+                  market_speed_sec: nextSpeed,
+                  skip_market_gaps: manualSkipGaps,
+                });
+              }}
+              onToggleSkipGaps={(nextSkip) => {
+                setManualSkipGaps(nextSkip);
+                sendManualCommand({
+                  action: 'set_speed',
+                  market_speed_sec: manualSpeedSec,
+                  skip_market_gaps: nextSkip,
+                });
+              }}
+              onToggleCloseOnStop={(nextClose) => setManualCloseOnStop(nextClose)}
+              onStop={() => {
+                setManualPlaying(false);
+                sendManualCommand({
+                  action: 'stop',
+                  close_on_stop: manualCloseOnStop,
+                });
+              }}
+              onOpenReport={() => setManualSummaryOpen(true)}
+            />
+
+            <TradingChart
+              bars={manualBars}
+              indicators={manualIndicators}
+              trades={manualTrades}
+              executions={manualExecutions}
+              openPosition={manualOpenPosition}
+              warmupBars={manualWarmupBars}
+              isDark={isDark}
+              focusRange={focusRange}
+            />
+
+            <section className="tabs-container" aria-label="Manual Trading Analytics">
+              <div role="tablist" aria-label="Manual Analytics sections" className="tablist">
+                {(
+                  [
+                    { id: 'metrics', label: 'Performance & Heatmap' },
+                    { id: 'equity', label: 'Equity & Drawdown' },
+                    { id: 'trades', label: `Trade Ledger (${manualTrades.length})` },
+                    { id: 'executions', label: `Order Executions (${manualExecutions.length})` },
+                  ] as Array<{ id: ManualTabId; label: string }>
+                ).map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="tab"
+                    id={`manual-tab-${t.id}`}
+                    aria-selected={manualTab === t.id}
+                    onClick={() => setManualTab(t.id)}
+                  >
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+
+              <div role="tabpanel" aria-labelledby="manual-tab-metrics" hidden={manualTab !== 'metrics'}>
+                <div className="tab-panel-body">
+                  <MetricsPanel metrics={manualMetrics} openPosition={manualOpenPosition} />
+                </div>
+              </div>
+
+              <div role="tabpanel" aria-labelledby="manual-tab-equity" hidden={manualTab !== 'equity'}>
+                <div className="tab-panel-body">
+                  {manualEquityCurve.length > 0 ? (
+                    <EquityChart equityCurve={manualEquityCurve} isDark={isDark} />
+                  ) : (
+                    <p style={{ margin: 0, color: 'var(--text-muted)' }}>
+                      Start a manual trading session to view live Equity vs. Buy &amp; Hold and Underwater Drawdown.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div role="tabpanel" aria-labelledby="manual-tab-trades" hidden={manualTab !== 'trades'}>
+                <div className="tab-panel-body">
+                  <TradeTable trades={manualTrades} onSelectTrade={handleSelectTrade} />
+                </div>
+              </div>
+
+              <div role="tabpanel" aria-labelledby="manual-tab-executions" hidden={manualTab !== 'executions'}>
+                <div className="tab-panel-body">
+                  <ManualExecutionsTable
+                    executions={manualExecutions}
+                    onSelectExecution={(ex) => {
+                      const padSeconds = manualSecPerBar * 6;
+                      if (ex.time.includes('T')) {
+                        setFocusRange({
+                          from: (ex.timestamp - padSeconds) as UTCTimestamp,
+                          to: (ex.timestamp + padSeconds) as UTCTimestamp,
+                        });
+                      } else {
+                        const fromD = new Date((ex.timestamp - padSeconds) * 1000).toISOString().slice(0, 10);
+                        const toD = new Date((ex.timestamp + padSeconds) * 1000).toISOString().slice(0, 10);
+                        setFocusRange({ from: fromD as Time, to: toD as Time });
+                      }
+                    }}
+                  />
+                </div>
+              </div>
+            </section>
+          </>
+        ) : (
+          <>
         {errorMsg ? (
           <div className="status-banner error" role="alert">
             <strong>Error:</strong>
@@ -1765,7 +2529,24 @@ export function App() {
             </div>
           </div>
         </section>
+          </>
+        )}
       </main>
+
+      <ManualEndSummaryModal
+        open={manualSummaryOpen}
+        symbol={symbol.trim().toUpperCase()}
+        interval={manualInterval}
+        config={manualConfig}
+        bars={manualBars}
+        summary={manualSummary}
+        isDark={isDark}
+        onClose={() => setManualSummaryOpen(false)}
+        onStartNewSession={() => {
+          setManualSummaryOpen(false);
+          handleStartManualSession();
+        }}
+      />
 
       <TickerExplorerDialog
         open={explorerOpen}

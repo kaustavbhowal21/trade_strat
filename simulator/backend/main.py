@@ -14,6 +14,7 @@ from backend.api.backtest_routes import router as backtest_router
 from backend.api.data_routes import router as data_router
 from backend.api.indicator_routes import router as indicator_router
 from backend.api.strategy_routes import router as strategy_router
+from backend.api.ws_manual_routes import router as ws_manual_router
 from backend.api.ws_routes import router as ws_router
 from backend.config import Settings, get_settings
 from backend.services.cache import MarketDataCache
@@ -65,6 +66,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     application.include_router(strategy_router)
     application.include_router(backtest_router)
     application.include_router(ws_router)
+    application.include_router(ws_manual_router)
 
     @application.get("/api/health", tags=["system"])
     def health_check() -> dict[str, object]:

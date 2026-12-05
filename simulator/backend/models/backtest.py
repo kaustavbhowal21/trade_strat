@@ -96,7 +96,7 @@ class TradeRecord(BaseModel):
     return_pct: float
     holding_bars: int
     exit_reason: Literal[
-        "signal", "stop_loss", "take_profit", "trailing_stop", "reversal"
+        "signal", "stop_loss", "take_profit", "trailing_stop", "reversal", "manual"
     ]
 
 
