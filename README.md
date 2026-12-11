@@ -1,35 +1,37 @@
-# trade_strat — Algorithmic Trading & Backtesting Platform
+# trade_strat — Algorithmic Trading, Manual Paper Trading & Backtesting Platform
 
-A quantitative trading strategy research repository featuring an interactive, localhost **Quant Trading Simulator & Backtesting Platform** ([`simulator/`](simulator/README.md)) powered by **FastAPI**, **`yfinance`**, **SQLite WAL caching**, **React + TypeScript + Vite**, and **TradingView Lightweight Charts v5**.
+A quantitative trading strategy research repository featuring an interactive, localhost **Quant Trading Simulator, Manual Paper Trading Terminal & Backtesting Platform** ([`simulator/`](simulator/README.md)) powered by **FastAPI**, **`yfinance`**, **SQLite WAL caching**, **React 19 + TypeScript + Vite**, and **TradingView Lightweight Charts v5**.
 
 ---
 
 ## Highlights
 
-- **Normalized Market Data & Smart Cache (`yfinance` + SQLite WAL)**
-  - Supports intraday and higher timeframes (`1m`, `2m`, `5m`, `15m`, `30m`, `90m`, `1h`, `1d`, `5d`, `1wk`, `1mo`, `3mo`) with built-in Yahoo Finance lookback guardrails.
-  - Normalizes MultiIndex `yfinance` outputs, treats `YYYY-MM-DD` `end` dates inclusively through `23:59:59 UTC`, preserves exchange calendar dates on multi-day bars, and preloads `warmup_bars` before `start`.
+- **Global Ticker Discovery, On-Demand Download & Smart SQLite Cache (`yfinance`)**
+  - Search all Yahoo Finance instruments globally (`/api/data/search` & `TickerExplorerDialog`), inspect local cache status (`/api/data/dataset-status`), and download datasets on demand (`/api/data/download`).
+  - Supports intraday and higher timeframes (`1m`, `2m`, `5m`, `15m`, `30m`, `90m`, `1h`, `1d`, `5d`, `1wk`, `1mo`, `3mo`) with Yahoo Finance lookback guardrails, inclusive `YYYY-MM-DD` end dates, ISO-8601 datetime bounds, exchange date preservation, and `warmup_bars` preloading.
   - Coalesces cached windows in `simulator/data/market_cache.sqlite3` with separate TTLs for live (15m) vs. settled historical (7d) series.
 
-- **12 Strictly Causal Technical Indicators**
-  - **Chart Overlays (`overlay`):** `sma`, `ema`, `wma`, `bollinger`, `vwap` (`auto` / `session` / `cumulative` anchor), `supertrend`
-  - **Oscillator Sub-Panes (`subpane`):** `rsi`, `macd`, `atr`, `stochastic`, `roc`, `volume_sma`
-  - Every indicator supports both batch DataFrame calculation and bar-by-bar `IncrementalIndicatorTracker` updates without look-ahead bias.
+- **65 Strictly Causal Technical Indicators**
+  - Full TradingView-aligned indicator catalog (`simulator/backend/services/indicators.py`) spanning **Trend** (`sma`, `ema`, `wma`, `dema`, `tema`, `hma`, `rma`, `vwma`, `alma`, `kama`, `mcginley`, `linreg`, `ma_ribbon`, `supertrend`, `sar`, `ichimoku`, `alligator`, `pivot_points`), **Volatility** (`bollinger`, `donchian`, `keltner`, `envelopes`, `atr`, `natr`, `hv`, `bb_pct_b`, `bb_width`, `choppiness`, `mass_index`), **Momentum** (`rsi`, `macd`, `stochastic`, `stoch_rsi`, `roc`, `momentum`, `adx`, `aroon`, `awesome`, `cci`, `cmo`, `coppock`, `dpo`, `fisher`, `kst`, `ppo`, `trix`, `tsi`, `ultimate`, `vortex`, `williams_r`, `rvi`, `bop`), and **Volume** (`vwap`, `volume_sma`, `obv`, `adl`, `cmf`, `mfi`, `chaikin_osc`, `elder_force`, `eom`, `klinger`, `pvt`, `vwmacd`, `nvi_pvi`).
+  - Searchable **Indicator Browser** (`IndicatorBrowserDialog.tsx`) to configure and plot overlays and oscillator sub-panes directly onto the chart, with zero look-ahead bias (`IncrementalIndicatorTracker`).
 
-- **Dual Backtesting Engines & Risk Controls**
-  - **`EventDrivenBacktester` & `EventDrivenSimulationSession`:** Stateful execution engine supporting `next_open` (default, causal) or `same_close` timing, long/short & reversals, bps + fixed commissions, slippage, 4 position sizing modes (`percent_equity`, `fixed_cash`, `fixed_shares`, `atr_risk`), fractional/whole share rounding, and intra-bar Stop-Loss, Take-Profit, and Trailing Stop exits (including gap-through fill pricing).
-  - **`VectorizedBacktester`:** High-speed vectorized evaluator aligned with event-driven fill mechanics for rapid parameter sweeps.
+- **Dual Backtesting Engines, 28 TradingView Strategies & Custom Rule Builder**
+  - **`EventDrivenBacktester` & `EventDrivenSimulationSession`:** Causal execution (`next_open` or `same_close`), bps + fixed commissions, slippage, short-selling & reversals, 4 position sizing modes (`percent_equity`, `fixed_cash`, `fixed_shares`, `atr_risk`), fractional/whole shares, and intra-bar Stop-Loss, Take-Profit, and Trailing Stop exits.
+  - **`VectorizedBacktester`:** High-speed NumPy evaluator aligned with event-driven fills for rapid parameter sweeps.
+  - **28 Built-in Strategy Presets:** `ma_crossover`, `rsi_mean_reversion`, `bollinger_bands`, `macd_momentum`, `supertrend_trend`, `adx_di`, `aroon_trend`, `awesome_oscillator`, `bar_up_dn`, `channel_breakout`, `cci_strategy`, `cmf_strategy`, `consecutive_up_down`, `ichimoku_cloud`, `in_bar_breakout`, `keltner_channels`, `momentum_strategy`, `mfi_strategy`, `outside_bar`, `parabolic_sar`, `pivot_extension`, `roc_strategy`, `stochastic_slow`, `stoch_rsi_strategy`, `technical_ratings`, `vortex_strategy`, `williams_r_strategy`, and `vwap_reversion`.
+  - **Custom Rule Builder (`custom_rules`) & Python Plugins:** Visual JSON DSL (`AND`/`OR`, `gt`/`gte`/`lt`/`lte`/`cross_above`/`cross_below`) plus automatic discovery of `.py` `BaseStrategy` plugins placed in `simulator/strategies/`.
 
-- **Built-In Strategies, Visual Rule Builder & Python Plugins**
-  - **5 Built-in Presets:** `ma_crossover`, `rsi_mean_reversion`, `bollinger_bands`, `macd_momentum`, `supertrend_trend`
-  - **Custom Rule Builder (`custom_rules`):** Declarative JSON DSL supporting `all` (`AND`) / `any` (`OR`) rule groups, operators (`gt`, `gte`, `lt`, `lte`, `cross_above`, `cross_below`), and price, indicator output, or constant operands.
-  - **Plugin Auto-Discovery:** Drop any `.py` file subclassing `BaseStrategy` into `simulator/strategies/` and it registers automatically at startup.
+- **Interactive Manual Paper Trading Mode (`WS /ws/manual-trade`)**
+  - Start from any **past date and time** up to the current date/time (or custom end datetime) under a **fixed initial portfolio**.
+  - **Buy & Sell in Volumes** via manual buttons, volume input box, and quick sizing presets (`25%`, `50%`, `Max`, `Close All`), with instant **validation error boxes** on illegal/invalid orders (non-positive qty, disabled fractional shares, insufficient cash, overselling held shares, or shorting when disabled).
+  - **Variable Market-Time Speeds:** Watch candlesticks and indicators stream live at `15 min/sec`, `1 hour/sec`, `4 hours/sec`, `12 hours/sec`, `1 day/sec`, `3 days/sec`, or `1 week/sec` with `Play`/`Pause`, `+1 Candle`, and `Skip Closed-Market Gaps`.
+  - **Live Side-Panel Portfolio & Metrics:** Real-time portfolio equity, cash, stock position value, unrealized/realized PnL, and full performance metrics updating on every candle and manual order.
+  - **Stop Anytime & End-of-Session Evaluation:** Click **Stop Session** at any candle (with optional `Liquidate on Stop`) or run to the end date to open a detailed evaluation report (`MetricsPanel`, `MonthlyHeatmap`, `EquityChart`, `TradeTable`, `ManualExecutionsTable`, and CSV/JSON exports).
 
-- **Localhost Analytics Studio & Live Replay (`WebSocket`)**
-  - Interactive TradingView Lightweight Charts v5 workspace with candlestick, volume, indicator overlays/sub-panes, and Buy/Sell/SL/TP chart markers.
-  - **5 Analytics Views:** *Performance & Heatmap* (KPI cards + monthly compounded returns matrix), *Equity & Drawdown* (vs. Buy & Hold), *Trade Ledger* (click-to-zoom trades), *Strategy Comparison* (up to 6 strategies side-by-side), and *Parameter Sweep* (grid search heatmap & ranked leaderboard).
-  - **Live WebSocket Replay (`WS /ws/simulate`):** Stream bar-by-bar simulation playback with `play`, `pause`, `step`, `speed`, `seek`, and `stop` controls.
-  - **Data Exports:** One-click client and server exports (`POST /api/backtest/export`) for CSV trade ledgers and full JSON backtest reports.
+- **Localhost Analytics Studio & Live Strategy Replay (`WS /ws/simulate`)**
+  - Interactive TradingView Lightweight Charts v5 workspace with candlesticks, volume, indicator overlays/sub-panes, and execution markers.
+  - **Analytics Views:** *Performance & Heatmap*, *Equity & Drawdown*, *Trade Ledger*, *Order Executions* (Manual mode), *Strategy Comparison* (up to 6 strategies side-by-side), and *Parameter Sweep* (grid search heatmap & ranked leaderboard).
+  - **Data Exports:** Client and server exports (`POST /api/backtest/export`) for CSV trade ledgers and full JSON reports.
 
 ---
 
@@ -42,7 +44,7 @@ trade_strat/
 ├── data.xlsx                        # Sample root dataset spreadsheet
 ├── dataset/                         # Historical backtest & transaction spreadsheets (.xlsx)
 └── simulator/                       # Full-stack localhost trading simulator
-    ├── README.md                    # Phase-by-phase engineering documentation
+    ├── README.md                    # Detailed architecture, indicator/strategy lists & API docs
     ├── pyproject.toml               # Python package & pytest configuration (Python >= 3.11)
     ├── requirements.txt             # Backend runtime & test dependencies
     ├── run.py                       # Single-command CLI launcher (builds SPA / starts Uvicorn / opens browser)
@@ -50,21 +52,21 @@ trade_strat/
     ├── backend/
     │   ├── main.py                  # FastAPI app wiring & built SPA static serving
     │   ├── config.py                # SIMULATOR_* environment settings
-    │   ├── api/                     # REST routes (data, indicators, strategies, backtest) & WS replay
-    │   ├── models/                  # Pydantic schemas for OHLCV, strategies, sweeps, metrics & replay
-    │   └── services/                # yfinance fetcher, SQLite WAL cache, indicators, backtester, metrics, exporter
+    │   ├── api/                     # REST routes (data, indicators, strategies, backtest) & WS (/ws/simulate, /ws/manual-trade)
+    │   ├── models/                  # Pydantic schemas for OHLCV, strategies, sweeps, metrics, replay & manual trading
+    │   └── services/                # yfinance fetcher, SQLite WAL cache, 65 indicators, backtester, manual_trader, metrics, exporter
     ├── strategies/
     │   ├── base.py                  # BaseStrategy interface & parameter validation
-    │   ├── presets.py               # 5 classic strategy presets
+    │   ├── presets.py               # 28 built-in TradingView strategy presets
     │   └── rule_engine.py           # Declarative CustomRuleStrategy DSL evaluator
     ├── frontend/
     │   ├── package.json             # React 19 + TypeScript + Vite + Lightweight Charts v5
     │   └── src/
-    │       ├── App.tsx              # Main studio UI, replay controls & analytics tabs
+    │       ├── App.tsx              # Dual-workspace studio UI (Strategy Backtest & Manual Paper Trading)
     │       ├── api.ts               # Typed REST & WebSocket client
     │       ├── styles.css           # Light/dark adaptive theme & responsive layout
-    │       └── components/          # TradingChart, EquityChart, RuleBuilder, MetricsPanel, MonthlyHeatmap, ComparePanel, SweepPanel, TradeTable, ErrorBoundary
-    └── tests/                       # Pytest suite covering market data, cache, indicators, backtester, metrics, strategies, APIs & WS replay
+    │       └── components/          # TradingChart, EquityChart, RuleBuilder, MetricsPanel, MonthlyHeatmap, ComparePanel, SweepPanel, TradeTable, TickerExplorerDialog, IndicatorBrowserDialog, Manual* components
+    └── tests/                       # Pytest suite (45 tests across 10 modules)
 ```
 
 ---
@@ -73,7 +75,7 @@ trade_strat/
 
 ### Prerequisites
 - **Python `>= 3.11`** (with [`uv`](https://docs.astral.sh/uv/) or standard `venv` + `pip`)
-- **Node.js & `npm`** (required once on a fresh clone to install frontend dependencies and build `simulator/frontend/dist`, which is gitignored)
+- **Node.js & `npm`** (required once on a fresh clone to build `simulator/frontend/dist`, which is gitignored)
 
 ### 1. Clone & Install Backend Dependencies
 
@@ -95,8 +97,6 @@ python -m venv .venv
 ```
 
 ### 2. Install & Build the Frontend SPA
-
-On a fresh clone, build the React/Vite bundle into `simulator/frontend/dist/`:
 
 ```powershell
 cd frontend
@@ -133,7 +133,8 @@ Once running, visit:
 - **Interactive Swagger API Docs:** `http://127.0.0.1:8000/docs`
 - **ReDoc API Docs:** `http://127.0.0.1:8000/redoc`
 - **Health Endpoint:** `http://127.0.0.1:8000/api/health`
-- **Live Replay WebSocket:** `ws://127.0.0.1:8000/ws/simulate`
+- **Live Strategy Replay WebSocket:** `ws://127.0.0.1:8000/ws/simulate`
+- **Manual Paper Trading WebSocket:** `ws://127.0.0.1:8000/ws/manual-trade`
 
 ---
 
@@ -154,21 +155,25 @@ Backend settings load from defaults or `SIMULATOR_*` environment variables (see 
 
 | Method / Protocol | Endpoint | Description |
 | :--- | :--- | :--- |
-| `GET` | `/api/health` | Service status, version, and build phase |
+| `GET` | `/api/health` | Service status and version |
 | `GET` | `/api/data/intervals` | Supported timeframes and Yahoo Finance lookback constraints |
 | `GET` | `/api/data/ohlcv` | Fetch normalized OHLCV bars (`symbol`, `interval`, `start`, `end`, `adjusted`, `warmup_bars`, `refresh`) |
+| `GET` | `/api/data/search` | Search Yahoo Finance tickers globally and annotate local cache state |
+| `GET` | `/api/data/dataset-status` | Check local SQLite cache coverage without network calls |
+| `POST` | `/api/data/download` | Explicitly download OHLCV dataset & metadata from `yfinance` into local cache |
 | `GET` | `/api/data/ticker/{symbol}` | Validate ticker symbol and return exchange/currency/reference metadata |
 | `GET` | `/api/data/cache` | Inspect cached symbol count, series count, and total cached bars |
 | `DELETE` | `/api/data/cache` | Clear all cached data or filter by `?symbol=...` |
-| `GET` | `/api/indicators` | List all 12 technical indicators and their parameter schemas |
+| `GET` | `/api/indicators` | List all 65 technical indicators and their parameter schemas |
 | `POST` | `/api/indicators/compute` | Fetch OHLCV bars and compute requested indicators |
-| `GET` | `/api/strategies` | List built-in presets, discovered plugins, and `custom_rules` schema |
+| `GET` | `/api/strategies` | List 28 built-in presets, discovered plugins, and `custom_rules` schema |
 | `GET` | `/api/strategies/{strategy_id}` | Inspect a single strategy's parameter schema |
 | `POST` | `/api/backtest/run` | Execute a single preset, plugin, or `custom_rules` backtest |
 | `POST` | `/api/backtest/compare` | Compare up to 6 strategies side-by-side over an identical market window |
-| `POST` | `/api/backtest/sweep` | Run a 1D/2D+ parameter grid search (up to 250 combinations) ranked by chosen KPI |
+| `POST` | `/api/backtest/sweep` | Run a 1D/2D+ parameter grid search ranked by chosen KPI |
 | `POST` | `/api/backtest/export` | Export completed trade log (`csv`) or full report (`json`) as a file download |
-| `WS` | `/ws/simulate` | Interactive bar-by-bar simulation replay stream (`start`, `play`, `pause`, `step`, `speed`, `seek`, `stop`) |
+| `WS` | `/ws/simulate` | Interactive bar-by-bar strategy replay stream (`start`, `play`, `pause`, `step`, `speed`, `seek`, `stop`) |
+| `WS` | `/ws/manual-trade` | Interactive manual paper trading stream (`start`, `play`, `pause`, `step`, `set_speed`, `buy`, `sell`, `close_position`, `update_indicators`, `stop`) |
 
 ---
 
@@ -231,6 +236,6 @@ From `simulator/`:
 .\.venv\Scripts\python.exe -m pytest -v
 ```
 
-Test modules in [`simulator/tests/`](simulator/tests/) cover market data normalization (`test_market_data.py`), SQLite TTL caching (`test_cache.py`), causal indicators & incremental tracking (`test_indicators.py`), event-driven vs. vectorized backtesting & risk stops (`test_backtester.py`), performance metrics (`test_metrics.py`), presets, custom rules & plugin discovery (`test_strategies.py`), REST APIs (`test_api_data.py`, `test_api_strategies.py`), WebSocket replay & built SPA serving (`test_ws_replay.py`), and exports/CLI launcher (`test_launcher_and_export.py`).
+Test modules in [`simulator/tests/`](simulator/tests/) cover market data normalization (`test_market_data.py`), SQLite TTL caching (`test_cache.py`), causal indicators & incremental tracking (`test_indicators.py`), event-driven vs. vectorized backtesting & risk stops (`test_backtester.py`), manual trading engine & validation (`test_manual_trader.py`), performance metrics (`test_metrics.py`), presets, custom rules & plugin discovery (`test_strategies.py`), REST APIs (`test_api_data.py`, `test_api_strategies.py`), WebSocket strategy replay & built SPA serving (`test_ws_replay.py`), WebSocket manual trading (`test_ws_manual_trade.py`), and exports/CLI launcher (`test_launcher_and_export.py`).
 
-For detailed phase-by-phase notes, see [`simulator/README.md`](simulator/README.md).
+For detailed architecture and indicator/strategy references, see [`simulator/README.md`](simulator/README.md).
